@@ -24,7 +24,7 @@ Workbook yêu cầu kill-feed, damage đỏ và tiếng headshot là ba tín hi�
 
 Heuristic icon dùng tỷ lệ khung hình và tỷ lệ diện tích/kích thước thành phần trong ROI, cụm màu vàng có vùng trắng lân cận và không dùng ngưỡng pixel gốc cố định. ROI mặc định là x 25–75%, y 5–30%; giả định này phù hợp với frame video2 đã xem, chưa chứng minh cho mọi HUD/dọc/facecam. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
 
-Mỗi frame mẫu hiện chạy OCR cho các crop layout và thêm một lần OCR chữ số trên mask đỏ; ở `--sample-fps 5`, một frame có thể cần nhiều lệnh Tesseract nên VOD dài sẽ tốn CPU/thời gian và chưa có cache/batching. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
+Detector quét hình học cụm icon và hint đỏ trước bằng OpenCV; chỉ frame ứng viên mới chạy OCR layout và OCR chữ số trên mask đỏ. OCR layout gộp các ROI tương đối thành một ảnh và giới hạn kích thước ảnh theo tỷ lệ để giảm chi phí, nhưng hint chỉ là bộ lọc candidate chứ không phải bằng chứng. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
 
 ## Chạy bằng Docker Compose (khuyến nghị)
 

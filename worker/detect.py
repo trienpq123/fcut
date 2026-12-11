@@ -497,6 +497,14 @@ def detect_events(
             if frame_width is None:
                 frame_height, frame_width = frame.shape[:2]
             if frame_index % frame_step == 0:
+                # Cheap geometry/color screening first; Tesseract and OCR
+                # damage are reserved for frames that can plausibly contain
+                # an event.  These hints never become evidence by themselves.
+                knock_hint = knock_icon_signal(frame, cv2)
+                red_hint = red_damage_visual_hint(frame, cv2)
+                if not (knock_hint["observed"] or red_hint["observed"]):
+                    frame_index += 1
+                    continue
                 labels, text = ocr_frame(frame, pytesseract, layout)
                 for label in labels:
                     candidates.append(
