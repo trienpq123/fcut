@@ -88,6 +88,53 @@ def ocr_frame(frame: Any, pytesseract: Any, layout: str) -> tuple[list[str], str
     return find_events(combined_text), combined_text
 
 
+def red_damage_visual_hint(frame: Any, cv2: Any) -> dict[str, Any]:
+    """Find red glyph-like clusters as a candidate-only hint.
+
+    This intentionally does not assert that the clusters are damage numbers:
+    red HUD effects and overlays can have the same shape.
+    """
+    height, width = frame.shape[:2]
+    top, bottom = int(height * 0.18), int(height * 0.55)
+    left, right = int(width * 0.20), int(width * 0.70)
+    roi = frame[top:bottom, left:right]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mask = (
+        ((hsv[:, :, 0] <= 12) | (hsv[:, :, 0] >= 165))
+        & (hsv[:, :, 1] >= 60)
+        & (hsv[:, :, 2] >= 60)
+    ).astype("uint8")
+    kernel_size = max(1, round(min(roi.shape[:2]) * 0.01))
+    mask = cv2.dilate(
+        mask,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size)),
+        iterations=1,
+    )
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    roi_area = max(1, roi.shape[0] * roi.shape[1])
+    components: list[dict[str, Any]] = []
+    for x, y, box_width, box_height, area in stats[1:]:
+        area_ratio = area / roi_area
+        if not (
+            0.002 <= area_ratio <= 0.03
+            and 0.05 <= box_width / max(1, roi.shape[1]) <= 0.25
+            and 0.05 <= box_height / max(1, roi.shape[0]) <= 0.25
+        ):
+            continue
+        components.append(
+            {
+                "x_ratio": round((left + x) / width, 4),
+                "y_ratio": round((top + y) / height, 4),
+                "area_ratio": round(area_ratio, 5),
+            }
+        )
+    return {
+        "observed": len(components) >= 2,
+        "components": components,
+        "method": "cụm đỏ có hình dạng tương đối; chỉ là hint candidate, không phải OCR damage",
+    }
+
+
 def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
     """OCR số trên mask đỏ; tỷ lệ đỏ chỉ là proxy không tính vào 2/3.
 
@@ -116,13 +163,16 @@ def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
     )
     damage_values = [int(value) for value in re.findall(r"\b\d{2,3}\b", text)]
     observed = any(value >= 100 for value in damage_values)
+    visual_hint = red_damage_visual_hint(frame, cv2)
     return {
         "observed": observed,
         "candidate_observed": bool(damage_values),
+        "visual_hint": visual_hint["observed"],
+        "visual_hint_components": visual_hint["components"],
         "damage_values": damage_values,
         "red_ratio_proxy": round(red_ratio, 5),
         "threshold": 100,
-        "method": "OCR chữ số trên mask đỏ; red_ratio_proxy không phải bằng chứng",
+        "method": "OCR chữ số trên mask đỏ; visual_hint chỉ gợi ý, red_ratio_proxy không phải bằng chứng",
     }
 
 
@@ -130,8 +180,8 @@ def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
     """Tìm cụm biểu tượng gục tương đối ở vùng giữa-phía trên.
 
     Đây là heuristic hình học/màu để tạo knock candidate, không phải bộ nhận
-    dạng icon đã gán nhãn. Cần thấy cụm vàng có vùng trắng lân cận; màu đỏ
-    riêng lẻ không được dùng làm icon.
+    dạng icon đã gán nhãn. Cần thấy cụm vàng có vùng trắng lân cận và nằm ở
+    phần giữa-phía trên của ROI; màu đỏ riêng lẻ không được dùng làm icon.
     """
     height, width = frame.shape[:2]
     top, bottom = int(height * 0.05), int(height * 0.30)
@@ -158,6 +208,8 @@ def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
             0.002 <= area_ratio <= 0.03
             and 0.025 <= width_ratio <= 0.10
             and 0.08 <= height_ratio <= 0.35
+            and 0.30 <= x / roi_width <= 0.70
+            and 0.10 <= y / roi_height <= 0.70
         ):
             continue
         pad_x = max(1, int(box_width * 1.4))
@@ -307,7 +359,10 @@ def confirm_candidate(
         {value for item in damage_signals for value in item["damage_values"]}
     )
     knock_observed = any(item["observed"] for item in knock_icons)
-    damage_candidate = any(item["candidate_observed"] for item in damage_signals)
+    damage_candidate = any(
+        item["candidate_observed"] or item["visual_hint"] for item in damage_signals
+    )
+    damage_visual_hint = any(item["visual_hint"] for item in damage_signals)
     audio = audio_transient(audio_samples, candidate["timestamp"])
     signals = {
         "ocr": {
@@ -349,7 +404,14 @@ def confirm_candidate(
         "observed_at_seconds": round(candidate["timestamp"], 3),
         "frame": candidate["frame"],
         "evidence": evidence,
-        "hints": ["damage_red_candidate"] if damage_candidate else [],
+        "hints": [
+            hint
+            for hint, present in (
+                ("damage_red_candidate", damage_candidate and not damage_visual_hint),
+                ("damage_red_visual_hint", damage_visual_hint),
+            )
+            if present
+        ],
         "signals": signals,
     }
 
@@ -411,7 +473,9 @@ def detect_events(
                 # turn a knock into a kill/headshot or count as 2/3 evidence.
                 knock_icon = knock_icon_signal(frame, cv2)
                 damage = red_damage_signal(frame, cv2, pytesseract)
-                if knock_icon["observed"] and damage["candidate_observed"]:
+                if knock_icon["observed"] and (
+                    damage["candidate_observed"] or damage["visual_hint"]
+                ):
                     candidates.append(
                         {
                             "event": "Knock",
