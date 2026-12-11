@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+WORKDIR /opt/fcut
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr && rm -rf /var/lib/apt/lists/*
+COPY worker/ ./worker/
+RUN if [ -f worker/requirements-detect.txt ]; then pip install --no-cache-dir -r worker/requirements-detect.txt; fi
+COPY uploads/ ./uploads/
+CMD ["sh", "-c", "tail -f /dev/null"]

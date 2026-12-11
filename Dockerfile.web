@@ -1,0 +1,9 @@
+FROM php:8.2-cli
+WORKDIR /var/www/html
+RUN apt-get update && apt-get install -y --no-install-recommends git unzip libsqlite3-dev && docker-php-ext-install pdo_sqlite && rm -rf /var/lib/apt/lists/*
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+COPY web/ ./
+RUN composer install --no-dev --no-interaction --prefer-dist --no-progress --no-scripts && composer dump-autoload --no-dev --optimize --no-scripts
+RUN mkdir -p storage/app/private storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache && chown -R www-data:www-data storage bootstrap/cache
+EXPOSE 8000
+CMD ["sh", "-c", "mkdir -p runtime && if [ ! -e .env ]; then ln -s runtime/.env .env; fi && if [ ! -s runtime/.env ]; then cp .env.example runtime/.env; fi && if ! grep -q '^APP_KEY=base64:' runtime/.env; then php artisan key:generate --force; fi && touch database/database.sqlite && php artisan migrate --force && php artisan serve --host=0.0.0.0 --port=8000"]

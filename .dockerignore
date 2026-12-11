@@ -1,0 +1,16 @@
+.git
+.env
+web/.env
+web/vendor
+web/node_modules
+web/database/*.sqlite
+web/storage/logs/*
+web/storage/framework/cache/data/*
+web/storage/framework/sessions/*
+web/storage/framework/views/*
+uploads/*
+!uploads/.gitkeep
+clips/*
+!clips/.gitkeep
+__pycache__
+*.pyc
