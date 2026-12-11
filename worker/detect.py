@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Detect visible Free Fire kill-feed announcements with OCR."""
+"""Detect Free Fire kill-feed events and retain their signal evidence."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,17 @@ EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
     ("Double", re.compile(r"\bDOUBLE\b")),
     ("Triple", re.compile(r"\bTRIPLE\b")),
+    ("Quadra", re.compile(r"\bQUADRA\b")),
 )
+OCR_DEDUPLICATION_SECONDS = 1.5
+OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
+AUDIO_SAMPLE_RATE = 16_000
+LAYOUTS = ("auto", "top-right", "lower-center")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="OCR góc phải phía trên video Free Fire để phát hiện kill-feed."
+        description="Detect kill-feed bằng OCR, damage đỏ và tín hiệu audio."
     )
     parser.add_argument("video", type=Path, help="Đường dẫn video đầu vào")
     parser.add_argument(
@@ -33,6 +39,12 @@ def parse_args() -> argparse.Namespace:
         "--tesseract-cmd",
         default=None,
         help="Đường dẫn executable tesseract nếu không có trong PATH",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=LAYOUTS,
+        default="auto",
+        help="Profile vùng OCR: auto, top-right hoặc lower-center (mặc định: auto)",
     )
     return parser.parse_args()
 
@@ -47,16 +59,216 @@ def find_events(text: str) -> list[str]:
     return [label for label, pattern in EVENT_PATTERNS if pattern.search(text)]
 
 
+def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
+    """Lấy vùng kill feed theo tỷ lệ, không hardcode pixel."""
+    height, width = frame.shape[:2]
+    regions = {
+        "top-right": ((0.0, 0.35, 0.55, 1.0),),
+        "lower-center": ((0.60, 0.90, 0.20, 0.85),),
+        "auto": ((0.0, 0.35, 0.55, 1.0), (0.60, 0.90, 0.20, 0.85)),
+    }
+    return tuple(
+        frame[int(height * top) : int(height * bottom), int(width * left) : int(width * right)]
+        for top, bottom, left, right in regions[layout]
+    )
+
+
+def ocr_frame(frame: Any, pytesseract: Any, layout: str) -> tuple[list[str], str]:
+    texts: list[str] = []
+    for crop in crop_regions(frame, layout):
+        raw_text = pytesseract.image_to_string(crop, config="--psm 6")
+        texts.append(normalise_ocr_text(raw_text))
+    combined_text = " | ".join(text for text in texts if text)
+    return find_events(combined_text), combined_text
+
+
+def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
+    """OCR số trên mask đỏ; tỷ lệ đỏ chỉ là proxy không tính vào 2/3."""
+    height, width = frame.shape[:2]
+    roi = frame[
+        int(height * 0.15) : int(height * 0.75),
+        int(width * 0.15) : int(width * 0.85),
+    ]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    red_mask = (
+        ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170))
+        & (hsv[:, :, 1] >= 120)
+        & (hsv[:, :, 2] >= 120)
+    )
+    red_ratio = float(red_mask.mean())
+    masked = (red_mask.astype("uint8") * 255)
+    enlarged = cv2.resize(masked, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    text = normalise_ocr_text(
+        pytesseract.image_to_string(
+            enlarged,
+            config="--psm 11 -c tessedit_char_whitelist=0123456789",
+        )
+    )
+    damage_values = [int(value) for value in re.findall(r"\b\d{3,}\b", text)]
+    observed = any(value >= 100 for value in damage_values)
+    return {
+        "observed": observed,
+        "damage_values": damage_values,
+        "red_ratio_proxy": round(red_ratio, 5),
+        "threshold": 100,
+        "method": "OCR chữ số trên mask đỏ; red_ratio_proxy không phải bằng chứng",
+    }
+
+
+def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
+    """Đọc audio thành PCM; thiếu track/ffmpeg chỉ làm tín hiệu unavailable."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None, "Thiếu numpy nên không thể đọc tín hiệu audio"
+
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(AUDIO_SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+    result = subprocess.run(command, capture_output=True, check=False)
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        return None, detail or "Không đọc được audio bằng FFmpeg"
+    samples = np.frombuffer(result.stdout, dtype=np.int16)
+    if samples.size == 0:
+        return None, "Video không có audio track hoặc audio rỗng"
+    return samples.astype(np.float32), None
+
+
+def audio_transient(
+    samples: Any | None,
+    timestamp: float,
+) -> dict[str, Any]:
+    """Đo đỉnh năng lượng để tham khảo, không coi đó là tiếng headshot."""
+    if samples is None:
+        return {"available": False, "observed": False}
+
+    import numpy as np
+
+    center = int(timestamp * AUDIO_SAMPLE_RATE)
+    short_radius = int(0.12 * AUDIO_SAMPLE_RATE)
+    local_radius = int(1.0 * AUDIO_SAMPLE_RATE)
+    start = max(0, center - short_radius)
+    end = min(samples.size, center + short_radius)
+    local_start = max(0, center - local_radius)
+    local_end = min(samples.size, center + local_radius)
+    short = samples[start:end]
+    local = samples[local_start:local_end]
+    if short.size == 0 or local.size == 0:
+        return {"available": True, "observed": False, "reason": "Ngoài phạm vi audio"}
+
+    short_rms = float(np.sqrt(np.mean(short * short)))
+    local_rms = float(np.sqrt(np.mean(local * local)))
+    ratio = short_rms / max(local_rms, 1.0)
+    return {
+        "available": True,
+        "observed": False,
+        "short_rms": round(short_rms, 1),
+        "local_rms": round(local_rms, 1),
+        "peak_ratio": round(ratio, 3),
+        "method": (
+            "transient năng lượng proxy; không tính vào 2/3 vì chưa có "
+            "classifier tiếng headshot"
+        ),
+    }
+
+
+def read_neighbour_frames(
+    video_path: Path,
+    frame_index: int,
+) -> list[tuple[int, Any]]:
+    import cv2
+
+    capture = cv2.VideoCapture(str(video_path))
+    frames: list[tuple[int, Any]] = []
+    try:
+        for offset in OCR_NEIGHBOUR_FRAMES:
+            index = max(0, frame_index + offset)
+            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if ok:
+                frames.append((index, frame))
+    finally:
+        capture.release()
+    return frames
+
+
+def confirm_candidate(
+    video_path: Path,
+    candidate: dict[str, Any],
+    fps: float,
+    pytesseract: Any,
+    cv2: Any,
+    audio_samples: Any | None,
+    layout: str,
+) -> dict[str, Any]:
+    frames = read_neighbour_frames(video_path, candidate["frame"])
+    ocr_frames: list[dict[str, Any]] = []
+    damage_signals: list[dict[str, Any]] = []
+    for index, frame in frames:
+        labels, text = ocr_frame(frame, pytesseract, layout)
+        ocr_frames.append({"frame": index, "labels": labels, "text": text})
+        damage_signals.append(
+            {"frame": index, **red_damage_signal(frame, cv2, pytesseract)}
+        )
+
+    ocr_observed = any(candidate["event"] in item["labels"] for item in ocr_frames)
+    damage_observed = any(item["observed"] for item in damage_signals)
+    max_damage_ratio = max(
+        (item["red_ratio_proxy"] for item in damage_signals),
+        default=0.0,
+    )
+    damage_values = sorted(
+        {value for item in damage_signals for value in item["damage_values"]}
+    )
+    audio = audio_transient(audio_samples, candidate["timestamp"])
+    signals = {
+        "ocr": {
+            "observed": ocr_observed,
+            "frames": ocr_frames,
+            "required_frames": 3,
+        },
+        "damage_red": {
+            "observed": damage_observed,
+            "damage_values": damage_values,
+            "max_red_ratio_proxy": round(max_damage_ratio, 5),
+            "threshold": 100,
+            "frames": damage_signals,
+            "method": "OCR chữ số trên mask đỏ; màu đỏ đơn thuần không tính",
+        },
+        "audio": audio,
+    }
+    evidence = [name for name, signal in signals.items() if signal.get("observed")]
+    status = "confirmed" if len(evidence) >= 2 else "uncertain"
+    return {
+        "event": candidate["event"],
+        "status": status,
+        "observed_at_seconds": round(candidate["timestamp"], 3),
+        "frame": candidate["frame"],
+        "evidence": evidence,
+        "signals": signals,
+    }
+
+
 def detect_events(
     video_path: Path,
     sample_fps: float = 5.0,
     tesseract_cmd: str | None = None,
-) -> list[dict[str, Any]]:
-    """Đọc video và trả các sự kiện thực sự xuất hiện trong OCR.
-
-    Một nhãn được ghi một lần trong mỗi khoảng quan sát liên tục để tránh lặp
-    cùng một overlay ở nhiều frame. Thời điểm là thời điểm frame đầu tiên thấy nhãn.
-    """
+    layout: str = "auto",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Phát hiện event OCR và gắn trạng thái 2/3 cùng bằng chứng tín hiệu."""
     try:
         import cv2
         import pytesseract
@@ -67,7 +279,7 @@ def detect_events(
 
     if tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
-
+    audio_samples, audio_error = read_audio(video_path)
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {video_path}")
@@ -78,59 +290,73 @@ def detect_events(
         raise RuntimeError("Không đọc được FPS của video")
 
     frame_step = max(1, round(fps / sample_fps))
-    events: list[dict[str, Any]] = []
-    last_observed: dict[str, float] = {}
+    candidates: list[dict[str, Any]] = []
     frame_index = 0
     frames_read = 0
-
+    frame_width: int | None = None
+    frame_height: int | None = None
     try:
         while True:
             ok, frame = capture.read()
             if not ok:
                 break
             frames_read += 1
-            if frame_index % frame_step != 0:
-                frame_index += 1
-                continue
-
-            height, width = frame.shape[:2]
-            timestamp = frame_index / fps
-
-            # Một số VOD hiển thị kill feed ở góc phải phía trên, còn video
-            # 16:9 này hiển thị nó ở giữa-phía dưới. Quét cả hai vùng tương đối
-            # để không phụ thuộc vào độ phân giải.
-            crops = (
-                frame[0 : int(height * 0.35), int(width * 0.55) : width],
-                frame[
-                    int(height * 0.60) : int(height * 0.90),
-                    int(width * 0.20) : int(width * 0.85),
-                ],
-            )
-            for crop in crops:
-                raw_text = pytesseract.image_to_string(crop, config="--psm 6")
-                text = normalise_ocr_text(raw_text)
-                for label in find_events(text):
-                    # Overlay thường còn trên màn hình nhiều frame. Cho phép ghi
-                    # lại cùng nhãn sau khoảng trống đủ dài cho một sự kiện mới.
-                    if timestamp - last_observed.get(label, float("-inf")) < 1.5:
-                        last_observed[label] = timestamp
-                        continue
-                    events.append(
+            if frame_width is None:
+                frame_height, frame_width = frame.shape[:2]
+            if frame_index % frame_step == 0:
+                labels, text = ocr_frame(frame, pytesseract, layout)
+                for label in labels:
+                    candidates.append(
                         {
                             "event": label,
-                            "observed_at_seconds": round(timestamp, 3),
+                            "timestamp": frame_index / fps,
                             "frame": frame_index,
-                            "ocr_text": text,
+                            "text": text,
                         }
                     )
-                    last_observed[label] = timestamp
             frame_index += 1
         if frames_read == 0:
             raise RuntimeError("Không đọc được frame nào từ video")
     finally:
         capture.release()
 
-    return events
+    events: list[dict[str, Any]] = []
+    last_observed: dict[str, float] = {}
+    for candidate in candidates:
+        if (
+            candidate["timestamp"] - last_observed.get(candidate["event"], float("-inf"))
+            < OCR_DEDUPLICATION_SECONDS
+        ):
+            continue
+        events.append(
+            confirm_candidate(
+                video_path,
+                candidate,
+                fps,
+                pytesseract,
+                cv2,
+                audio_samples,
+                layout,
+            )
+        )
+        last_observed[candidate["event"]] = candidate["timestamp"]
+
+    return events, {
+        "audio_available": audio_samples is not None,
+        "audio_note": audio_error,
+        "frame_width": frame_width,
+        "frame_height": frame_height,
+        "orientation": (
+            "landscape"
+            if frame_width is not None
+            and frame_height is not None
+            and frame_width >= frame_height
+            else "portrait"
+        ),
+        "layout": layout,
+        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
+        "uncertain_events_kept": True,
+    }
 
 
 def main() -> int:
@@ -143,12 +369,26 @@ def main() -> int:
         return 2
 
     try:
-        events = detect_events(args.video, args.sample_fps, args.tesseract_cmd)
+        events, observability = detect_events(
+            args.video,
+            args.sample_fps,
+            args.tesseract_cmd,
+            args.layout,
+        )
     except Exception as exc:  # noqa: BLE001 - CLI cần đưa mọi lỗi ra stderr.
         print(f"Lỗi detect: {exc}", file=sys.stderr)
         return 1
 
-    print(json.dumps({"video": str(args.video), "events": events}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {
+                "video": str(args.video),
+                "events": events,
+                "observability": observability,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
