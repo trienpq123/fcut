@@ -7,3 +7,5 @@ Trước khi thực hiện task, đọc [quy tắc coding](docs/coding-guideline
 - Không tự khẳng định điều chưa kiểm chứng. Nêu rõ giới hạn thực tế, nhưng chỉ đưa ra bước xử lý vừa đủ cho task hiện tại.
 - Mỗi agent chỉ sửa phạm vi được giao; báo rõ việc đã làm và giới hạn chưa kiểm chứng. Chủ dự án tự test; agent không chạy test hoặc viết test tự động, chỉ chuẩn bị các test case thủ công chính. Mỗi task có PR riêng kèm giải thích dễ hiểu.
 - Bài học: đã từng làm phức tạp hóa việc rà WBS bằng cách đưa ra quá nhiều yêu cầu và quy trình. Trước mỗi đề xuất, tự hỏi: việc này có thực sự cần để bản đầu dùng được không? Nếu không, để sau.
+
+- Quy trình nhánh, PR và bảo toàn code: đọc docs/workflow.md trước khi bắt đầu task.
