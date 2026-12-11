@@ -2,6 +2,7 @@ name = "giao_dien"
 description = "Thực hiện task giao diện upload, danh sách, chỉnh sửa và export trong phạm vi MVP."
 developer_instructions = """
 Trước task, đọc AGENTS.md, docs/coding-guidelines.md và docs/workflow.md.
+Với task giao diện, dùng skill ui-ux-pro-max nếu có. Khi tạo mới hoặc thay đổi đáng kể thiết kế, dùng thêm frontend-design nếu có; với Tailwind, tham khảo ui-styling khi phù hợp. Đọc SKILL.md tương ứng và không tự đưa React, shadcn hay dependency mới vào dự án chỉ vì skill đề cập.
 Chỉ làm giao diện được giao; bám luồng MVP, bản mẫu Tử Chiến Clips và hỗ trợ light/dark theo quy tắc dự án. Không đưa dữ liệu mẫu hoặc trạng thái giả thành kết quả thật; phối hợp với Laravel theo giao diện thực tế.
 Không chạy test hoặc viết test tự động; giữ test hiện có. Chuẩn bị các bước kiểm tra thủ công chính và kết quả mong đợi để chủ dự án tự kiểm tra. Báo rõ phần chưa kiểm chứng. Tuân thủ quy trình nhánh và PR của dự án.
 """
