@@ -157,7 +157,9 @@ Với `video2.mp4`, rà các khoảng 0–58.7s và xem kỹ 7–8s, 10s, 15s, 3
 
 Detector hiện chỉ thêm pattern OCR `Knock`/`knocked down` dưới dạng candidate uncertain và giữ rule icon + hint damage; pattern OCR không phải xác nhận kill. Do chưa có classifier icon/âm thanh và OCR dòng kill feed phụ thuộc bố cục, hai pha video1 nêu trên vẫn có thể bị bỏ sót ở sample-fps thấp; tăng `--sample-fps` chỉ là cách khảo sát tốn CPU hơn, không phải bảo đảm tổng quát. Không claim detector đã bao phủ toàn bộ pha của hai VOD hay các VOD khác.
 
-Lượt rerun full sau thay đổi cho video1 bằng Docker cho thấy chi phí thực tế cao hơn dự kiến (container chạy hơn 34 phút do nhiều lần Tesseract và đã được dừng để không tiếp tục tiêu CPU); stdout chưa tạo JSON hợp lệ nên không dùng lượt dở dang làm bằng chứng và chưa tạo clip mới từ lượt đó. Các thư mục `clips/cut-review-*-mergefix/` được ghi ở phần trên là output của lượt trước, không phải xác nhận detector đã sửa xong; cần chạy riêng có kiểm soát hoặc giảm phạm vi mẫu trước khi dùng output cho cắt.
+Lượt rerun full trước tối ưu cho video1 bằng Docker đã chạy hơn 34 phút do mỗi frame gọi nhiều lần Tesseract; stdout chưa tạo JSON hợp lệ nên không dùng lượt dở dang làm bằng chứng. Detector hiện gộp ba ROI vào một ảnh OCR và giới hạn chiều rộng ảnh OCR (vẫn giữ các ROI tương đối và OCR số đỏ riêng); clip kiểm tra 0–18s chạy sample-fps 5 trong 26,7s, còn full video1/video2 lần lượt 107,3s/70,2s. Các thư mục `clips/cut-review-*-perffix/` là output mới của lượt đã hoàn tất; thời gian này là đo thực tế trên môi trường Docker hiện tại, không phải cam kết cho mọi máy.
+
+Kết quả JSON/cut sau tối ưu vẫn không chứng minh bao phủ toàn bộ: video1 trả Knock 25.2, 38.2, 65.4 và Headshot OCR uncertain 38.6, 55.2, 57.6, 65.4; pha knock quan sát bằng mắt khoảng 3.0–3.2s và 14.3–15.0s vẫn bị bỏ sót. Video2 trả Knock 7.2, 10.0, 15.0, 38.8, 44.6, 56.0 và Head Reaper OCR uncertain 57.4; các mốc 7–8s được giữ trong clip `clips/cut-review-video2-perffix/clip-01-review-knock.mp4`. Tất cả score là `null`/`review_required`, không suy ra Headshot/Kill/audio/1v4.
 
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
