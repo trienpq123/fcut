@@ -321,10 +321,13 @@ def detect_events(
         capture.release()
 
     events: list[dict[str, Any]] = []
-    last_observed: dict[str, float] = {}
+    last_seen: dict[str, float] = {}
     for candidate in candidates:
+        previous_seen = last_seen.get(candidate["event"])
+        last_seen[candidate["event"]] = candidate["timestamp"]
         if (
-            candidate["timestamp"] - last_observed.get(candidate["event"], float("-inf"))
+            previous_seen is not None
+            and candidate["timestamp"] - previous_seen
             < OCR_DEDUPLICATION_SECONDS
         ):
             continue
@@ -339,7 +342,6 @@ def detect_events(
                 layout,
             )
         )
-        last_observed[candidate["event"]] = candidate["timestamp"]
 
     return events, {
         "audio_available": audio_samples is not None,

@@ -12,7 +12,7 @@ Phạm vi detector hiện tại:
 - Damage đỏ chỉ được tính là tín hiệu khi OCR chữ số trên mask đỏ đọc được giá trị từ 100 trở lên; tỷ lệ pixel đỏ chỉ là proxy tham khảo và không tính vào 2/3.
 - Audio chỉ ghi transient năng lượng PCM làm proxy; vì chưa có classifier tiếng headshot, proxy này không tính vào 2/3. Video không tiếng hoặc FFmpeg không đọc được audio sẽ ghi `audio_available: false`.
 - Tọa độ crop dùng tỷ lệ theo chiều rộng/cao, không dùng pixel cứng; `--layout auto` quét profile `top-right` và `lower-center`, có thể chọn một profile để khảo sát layout. Video landscape 1920×1080 đã phù hợp trực tiếp, còn layout khác vẫn cần chủ dự án xác nhận trước khi coi là đạt rule.
-- `status: "confirmed"` chỉ khi có ít nhất 2 tín hiệu đã xác minh (hiện thực tế là OCR + damage-number OCR); `status: "uncertain"` vẫn được giữ để người dùng biết candidate chưa đủ bằng chứng, không được xem là kill đã xác nhận.
+- `status: "confirmed"` chỉ là trạng thái thuật toán vượt ngưỡng heuristic của ít nhất 2 tín hiệu; không phải bằng chứng đã xác minh bằng mắt. OCR số đỏ có thể đọc nhầm HUD/số khác và audio chưa có classifier, nên mọi `confirmed` vẫn cần đối chiếu frame; chưa hỗ trợ xác nhận cặp damage+audio khi thiếu OCR.
 - Không có tín hiệu đủ mạnh thì không tự thêm event; không có UI Cắt Tay trong task này nên không tự bịa fallback đó.
 
 ## Chạy bằng Docker Compose (khuyến nghị)
@@ -96,19 +96,20 @@ Stdout là một JSON object khi chạy thành công:
 }
 ```
 
-`observed_at_seconds` là thời điểm frame đầu tiên thấy candidate. `signals.ocr.frames` giữ text/nhãn của ba frame OCR; `signals.damage_red.frames` giữ từng frame, các chữ số đọc được và `red_ratio_proxy`; `signals.audio` giữ tình trạng audio và proxy transient. Các overlay lặp liên tục trong 1,5 giây được gộp một record. Nếu chỉ có một tín hiệu đã xác minh, record có `status: "uncertain"`, không phải kill đã xác nhận. Lỗi tham số/file đầu vào trả mã 2; lỗi đọc video/OCR trả mã 1 và chẩn đoán ở stderr.
+`observed_at_seconds` là thời điểm frame đầu tiên thấy candidate. `signals.ocr.frames` giữ text/nhãn của ba frame OCR; `signals.damage_red.frames` giữ từng frame, các chữ số đọc được và `red_ratio_proxy`; `signals.audio` giữ tình trạng audio và proxy transient. Dedup theo khoảng gián đoạn: mọi lần thấy cùng nhãn đều cập nhật mốc cuối, nên overlay liên tục quá 1,5 giây không tự tách thành event mới; chỉ tạo mốc mới sau khi không thấy nhãn ít nhất 1,5 giây. Nếu chỉ có một tín hiệu đã xác minh, record có `status: "uncertain"`; `confirmed` vẫn cần đối chiếu frame và không có nghĩa task nhận diện đã hoàn tất. Lỗi tham số/file đầu vào trả mã 2; lỗi đọc video/OCR trả mã 1 và chẩn đoán ở stderr.
 
 ## Kết quả kiểm tra `video1.mp4` trước khi đổi rule
 
-Lần chạy Docker trước đây trên video dài khoảng 67,5 giây chỉ trả `events=[]` vì crop cũ x=55–100%, y=0–35% bỏ sót kill feed thực tế ở khoảng x=20–85%, y=60–90% của video 1920×1080. Sau khi thêm crop fallback, OCR quan sát được `Headshot` tại 24.2s, 38.4s, 55.0s, 57.4s và 66.0s; bốn record là `uncertain` chỉ có OCR, còn 66.0s có thêm damage-number OCR đọc `427` nên `confirmed` theo 2/3 đã xác minh. Audio track có nhưng chỉ là transient proxy, không tính vào evidence; không quan sát thấy `Double`, `Triple` hoặc `Quadra` trong video đó. Kết quả này chỉ là bằng chứng của lần chạy riêng video1, không phải claim độ chính xác trên 3 VOD.
+Lần chạy Docker trước đây trên video dài khoảng 67,5 giây chỉ trả `events=[]` vì crop cũ x=55–100%, y=0–35% bỏ sót kill feed thực tế ở khoảng x=20–85%, y=60–90% của video 1920×1080. Khi chạy bản trước, 55.0s và 57.4s là ví dụ overlay liên tục bị tách do dedup chỉ cập nhật mốc khi tạo event; bản hiện tại gộp theo lần thấy nhãn liên tiếp và lần chạy lại trả các mốc 24.2s, 38.4s, 55.0s, 66.0s. Các kết quả video1 chỉ là candidate/heuristic cần đối chiếu frame, không phải claim độ chính xác trên 3 VOD.
 
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
-1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ confirm nếu có OCR + damage-number OCR.
-2. VOD không tiếng nhưng có OCR + damage-number OCR: mong đợi `audio_available: false`; vẫn chỉ confirm khi hai tín hiệu đã xác minh, không coi thiếu audio là audio có.
-3. Candidate chỉ có OCR hoặc tín hiệu không trùng thời gian: mong đợi record `uncertain`, không tuyên bố kill đã confirm và không suy ra 1v4/thắng round.
-4. VOD có Double/Triple/Quadra: kiểm tra nhãn đúng trong OCR frames; Quadra chỉ là nhãn OCR quan sát được, không tự suy ra thắng round.
-5. Sai đường dẫn, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
-6. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
+1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ xem `confirmed` là vượt ngưỡng heuristic và đối chiếu frame trước khi dùng.
+2. VOD không tiếng nhưng có OCR + damage-number OCR: mong đợi `audio_available: false`; cặp damage+audio khi thiếu OCR chưa được hỗ trợ, và thiếu audio không được coi là audio có.
+3. Candidate chỉ có OCR hoặc tín hiệu không trùng thời gian: mong đợi record `uncertain`, không tuyên bố kill đã xác minh và không suy ra 1v4/thắng round.
+4. Một overlay kéo dài hơn 1,5 giây: mong đợi một record duy nhất; hai overlay cùng nhãn cách nhau ít nhất 1,5 giây: mong đợi hai mốc riêng.
+5. VOD có Double/Triple/Quadra: kiểm tra nhãn đúng trong OCR frames; Quadra chỉ là nhãn OCR quan sát được, không tự suy ra thắng round.
+6. Sai đường dẫn, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
+7. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
 
-Chưa kiểm chứng detector trên 3 VOD và chưa chạy test suite; audio transient và red pixel ratio chỉ là proxy, không thay thế classifier tiếng headshot hoặc OCR số damage; chủ dự án cần xác nhận các frame thật. Không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.
+Chưa kiểm chứng detector trên 3 VOD và chưa chạy test suite; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, chưa có classifier audio và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.
