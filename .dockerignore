@@ -23,4 +23,4 @@ __pycache__
 
 # Local workspaces and reference archives are not part of the image.
 /main/
-*.tar.gz
+**/*.tar.gz
