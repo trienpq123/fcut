@@ -1,0 +1,6 @@
+/uploads/*
+!/uploads/.gitkeep
+/clips/*
+!/clips/.gitkeep
+/worker/__pycache__/
+*.py[cod]
