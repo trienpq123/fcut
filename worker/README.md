@@ -62,9 +62,11 @@ Compose mount `./worker` vào `/opt/fcut/worker` và `./uploads` vào `/opt/fcut
 
 ## Chấm điểm và cắt WBS 1.2
 
-`cut.py` yêu cầu file JSON stdout của `detect.py`, không tự suy đoán thêm 1v4, thắng round hoặc headshot. Điểm cơ sở MVP là `Quadra: 40`, `Triple: 30`, `Double: 20`, `Headshot/Head Reaper: 15`; candidate có `status: "uncertain"` chỉ nhận một nửa điểm và được đánh dấu `review_required`, còn `Knock` không có điểm kill. Đây là điểm ưu tiên xem clip, không phải xác suất hay độ chính xác.
+`cut.py` yêu cầu file JSON stdout của `detect.py`, không tự suy đoán thêm 1v4, thắng round hoặc headshot. WBS 1.2 chỉ nêu `Triple: 30` và `Headshot: 15`, nên chỉ đúng hai nhãn này ở `status: "confirmed"` mới có score số; `uncertain`, `Head Reaper`, `Double`, `Quadra`, `Knock` và nhãn khác có `score: null`, `review_required: true`. Điểm là ưu tiên xem clip, không phải xác suất hay độ chính xác; group chỉ lấy max các score hợp lệ và trả `null` nếu không có score.
 
 Mỗi mốc cắt mặc định từ 3 giây trước đến 2 giây sau, kẹp vào biên duration và gộp các khoảng chồng lấn. FFmpeg scale giữ tỷ lệ rồi pad thành `1080x1920`, giữ toàn khung hình thay vì crop cứng để tránh che kill feed; vì vậy có thể xuất hiện viền đen và chưa bảo đảm khung dọc đã có bố cục đẹp. Mỗi output nằm trong thư mục mới, có `manifest.json` ghi mốc, điểm, evidence, status và `review_required`; worker từ chối thư mục đã tồn tại để không ghi đè clip cũ.
+
+Nếu JSON detector có trường `video`, `cut.py` so sánh đường dẫn đã resolve (kể cả symlink/đường dẫn tương đương) với input trước khi tạo output; mismatch báo lỗi rõ và không cắt. JSON không có trường này vẫn được chấp nhận để tương thích các file events thủ công.
 
 Ví dụ Docker (chạy detector trước, lưu JSON tạm ngoài Git):
 
@@ -84,9 +86,9 @@ Lệnh tương tự dùng `video2.mp4`; output nên dùng thư mục tên khác.
 
 Đã chạy detector rồi `cut.py` trên hai VOD được giao; đây là kết quả kiểm tra thực, không phải test suite và không phải claim tổng quát:
 
-- `video1.mp4` (duration đọc được 67,5s): 4 clip trong `clips/cut-review-video1/`, các khoảng 21.2–27.2s, 35.2–40.4s, 52.0–57.0s và 62.4–67.5s. Các clip đều `1080x1920`; clip cuối chứa Headshot `confirmed` theo heuristic OCR+damage nhưng vẫn `review_required` vì cùng nhóm có Knock uncertain.
-- `video2.mp4` (duration đọc được 58,7s): 4 clip trong `clips/cut-review-video2/`, các khoảng 4.2–17.0s (gộp các mốc 7.2/10.0/15.0), 35.8–40.8s, 41.6–46.6s và 53.0–58.7s (gộp 56.0/57.0). Các clip đều `1080x1920`; đoạn đầu giữ được pha 7–8s, nhưng candidate vẫn `uncertain`.
-- `manifest.json` trong mỗi thư mục giữ mốc, score, evidence và `review_required`; clip runtime không thuộc Git. Scale + pad tạo viền đen trên nguồn ngang 16:9 để giữ toàn khung hình, chưa phải crop dọc an toàn.
+- `video1.mp4` (duration đọc được 67,5s): 4 clip trong `clips/cut-review-video1-scorefix/`, các khoảng 21.2–27.2s, 35.2–40.4s, 52.0–57.0s và 62.4–67.5s. Các clip đều `1080x1920`; ba nhóm đầu có score `null`, nhóm cuối có score `15` từ Headshot `confirmed` theo heuristic OCR+damage nhưng vẫn `review_required` vì cùng nhóm có Knock uncertain.
+- `video2.mp4` (duration đọc được 58,7s): 4 clip trong `clips/cut-review-video2-scorefix/`, các khoảng 4.2–17.0s (gộp các mốc 7.2/10.0/15.0), 35.8–40.8s, 41.6–46.6s và 53.0–58.7s (gộp 56.0/57.0). Các clip đều `1080x1920`, score đều `null`; đoạn đầu giữ được pha 7–8s, nhưng candidate vẫn `uncertain`.
+- `manifest.json` trong mỗi thư mục giữ mốc, score (hoặc `null`), evidence và `review_required`; clip runtime không thuộc Git. Scale + pad tạo viền đen trên nguồn ngang 16:9 để giữ toàn khung hình, chưa phải crop dọc an toàn.
 
 ## Chạy local (tùy chọn)
 
@@ -159,5 +161,6 @@ Trước heuristic knock, detector trả duy nhất candidate `Head Reaper` tạ
 8. Pha có biểu tượng gục + số đỏ: mong đợi có thể xuất hiện `event: "Knock"`, `classification: "knock_candidate"`, `status: "uncertain"`; kiểm tra `signals.knock_icon.frames`, `signals.damage_red.visual_hint_components` và `hints`, không đổi candidate này thành Headshot/Kill nếu thiếu kill feed hoặc tín hiệu đã xác minh khác. `damage_red_visual_hint` chỉ là cụm màu/hình dạng để không bỏ sót pha, không phải damage OCR và không được coi là bằng chứng chắc chắn. Nếu không thấy đủ icon và OCR số, không tạo kết quả giả.
 9. Video2 576p: dùng frame quanh 7–8s để kiểm tra icon và số đỏ ở tỷ lệ ROI, sau đó chủ dự án tự chạy detector; mong đợi candidate (nếu có) vẫn `uncertain`, không dùng kết quả đó để khẳng định Headshot/Kill. Dùng bản sao cùng nội dung đã resize 1080p và một bản dọc để kiểm tra rằng JSON chỉ thay đổi theo bằng chứng quan sát được, không vì ngưỡng pixel gốc; nếu icon bị crop/đổi vị trí thì ghi `chưa quan sát được` và không coi là lỗi đã giải quyết.
 10. WBS 1.2: lấy JSON detector, chạy `cut.py` với `--output-dir` mới; kiểm tra `manifest.json`, thời lượng clip không vượt duration nguồn, khoảng mặc định 3s trước/2s sau và các mốc chồng lấn thành một clip. Kiểm tra clip `review` vẫn giữ status/evidence uncertain, độ phân giải 1080×1920 và kill feed không bị crop; không coi điểm là xác suất.
+11. JSON detector có `video` khác input: mong đợi stderr báo `events JSON thuộc video khác`, mã thoát khác 0 và không tạo thư mục output; đường dẫn tương đương sau resolve/symlink vẫn được chấp nhận. Kiểm tra `Quadra`, `Head Reaper`, `Double`, `Knock` hoặc event uncertain có `score: null`; group chỉ có các event này cũng có score `null`.
 
 Chưa kiểm chứng detector trên 3 VOD và chưa có claim tổng quát cho VOD khác; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, icon/visual hint heuristic chưa phải classifier và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Mỗi frame mẫu vẫn chạy nhiều OCR nên VOD dài tốn thời gian/CPU; lần chạy video2 này khoảng 1:57 theo log chủ dự án, chưa có benchmark hay cache. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.

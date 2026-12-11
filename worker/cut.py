@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -13,14 +14,9 @@ from pathlib import Path
 from typing import Any
 
 
-EVENT_SCORES = {
-    "Quadra": 40,
-    "Triple": 30,
-    "Double": 20,
-    "Headshot": 15,
-    "Head Reaper": 15,
-    "Knock": 0,
-}
+# Only these two numeric values are explicitly present in WBS 1.2. Other
+# detector labels remain useful for review but must not receive invented scores.
+EVENT_SCORES = {"Triple": 30.0, "Headshot": 15.0}
 PRE_SECONDS = 3.0
 POST_SECONDS = 2.0
 OUTPUT_WIDTH = 1080
@@ -31,7 +27,7 @@ OUTPUT_HEIGHT = 1920
 class ScoredEvent:
     event: str
     observed_at_seconds: float
-    score: float
+    score: float | None
     status: str
     confidence: str
     evidence: tuple[str, ...]
@@ -77,12 +73,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_events(path: Path) -> list[dict[str, Any]]:
+def load_events(path: Path) -> tuple[list[dict[str, Any]], str | None]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Không đọc được events JSON {path}: {exc}") from exc
-    events = payload.get("events") if isinstance(payload, dict) else payload
+    source_video: str | None = None
+    if isinstance(payload, dict):
+        if "video" in payload:
+            if not isinstance(payload["video"], str) or not payload["video"].strip():
+                raise ValueError("trường video trong events JSON phải là đường dẫn không rỗng")
+            source_video = payload["video"]
+        events = payload.get("events")
+    else:
+        events = payload
     if not isinstance(events, list):
         raise ValueError("events JSON phải là mảng hoặc object có trường events")
     valid: list[dict[str, Any]] = []
@@ -98,20 +102,47 @@ def load_events(path: Path) -> list[dict[str, Any]]:
         if timestamp < 0:
             raise ValueError(f"events[{index}] có timestamp âm")
         valid.append(event)
-    return valid
+    return valid, source_video
+
+
+def paths_refer_to_same_file(video: Path, source: str, events_json: Path) -> bool:
+    """Compare absolute/symlink-normalized paths without rejecting equivalent forms."""
+    input_path = video.resolve(strict=False)
+    source_path = Path(source)
+    candidates = [source_path]
+    if not source_path.is_absolute():
+        candidates.extend((Path.cwd() / source_path, events_json.parent / source_path))
+    resolved = {candidate.resolve(strict=False) for candidate in candidates}
+    if input_path in resolved:
+        return True
+    # Same-file handles bind-mounted/symlinked paths when both exist in the
+    # current runtime, while retaining the normalized-path fallback above.
+    for candidate in candidates:
+        try:
+            if candidate.exists() and video.exists() and os.path.samefile(candidate, video):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def validate_source_video(video: Path, source: str | None, events_json: Path) -> None:
+    if source is not None and not paths_refer_to_same_file(video, source, events_json):
+        raise ValueError(
+            "events JSON thuộc video khác: "
+            f"JSON video={source!r}, input={str(video)!r}"
+        )
 
 
 def score_event(event: dict[str, Any]) -> ScoredEvent:
     name = str(event.get("event", "Unknown"))
     status = str(event.get("status", "uncertain"))
-    base_score = float(EVENT_SCORES.get(name, 0))
-    # Uncertain detector candidates remain useful for review but never receive
-    # the full score of an event that passed the detector heuristic.
-    score = base_score if status == "confirmed" else base_score * 0.5
+    base_score = EVENT_SCORES.get(name)
+    # Uncertain candidates and labels without an explicit WBS score stay null;
+    # they remain reviewable but are never converted into invented numbers.
+    score = base_score if status == "confirmed" and base_score is not None else None
     evidence = tuple(str(item) for item in event.get("evidence", []))
-    confidence = "heuristic" if status == "confirmed" else "review_required"
-    if name == "Knock":
-        confidence = "review_required"
+    confidence = "heuristic" if score is not None else "review_required"
     return ScoredEvent(
         event=name,
         observed_at_seconds=float(event["observed_at_seconds"]),
@@ -228,9 +259,12 @@ def build_manifest(
                 "start_seconds": round(group.start, 3),
                 "end_seconds": round(group.end, 3),
                 "duration_seconds": round(group.end - group.start, 3),
-                "score": max((event.score for event in group.events), default=0),
+                "score": max(
+                    (event.score for event in group.events if event.score is not None),
+                    default=None,
+                ),
                 "review_required": any(
-                    event.confidence == "review_required" for event in group.events
+                    event.score is None for event in group.events
                 ),
                 "events": [
                     {
@@ -266,7 +300,9 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"Không tìm thấy events JSON: {args.events_json}")
     if args.pre_seconds < 0 or args.post_seconds < 0:
         raise ValueError("--pre-seconds và --post-seconds không được âm")
-    events = [score_event(item) for item in load_events(args.events_json)]
+    raw_events, source_video = load_events(args.events_json)
+    validate_source_video(args.video, source_video, args.events_json)
+    events = [score_event(item) for item in raw_events]
     duration = read_duration(args.video)
     output_dir = safe_output_dir(args.video, args.output_dir)
     groups = group_intervals(events, duration, args.pre_seconds, args.post_seconds)
