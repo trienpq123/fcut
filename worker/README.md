@@ -149,6 +149,16 @@ Trước heuristic knock, detector trả duy nhất candidate `Head Reaper` tạ
 
 Đối chiếu frame thật cho thấy 7.0–8.0s có số đỏ và biểu tượng người gục trắng/vàng ở giữa-phía trên; các mốc 10.0s, 15.0s, 38.8s, 44.6s và 56.0s cũng hiện icon/đỏ tương tự, nhưng không thể từ đó xác định headshot, kill hoặc phe. Một mốc từng bị heuristic cũ kéo ra là khoảng 29.6s không có icon trong frame xem lại; bộ lọc vị trí tương đối hiện không còn trả mốc này, nhưng các Knock còn lại vẫn phải xem là chưa chắc chắn.
 
+### Rà toàn bộ hai VOD và giới hạn bỏ sót
+
+Trong lần rà được ủy quyền, frame 1 giây và các frame lân cận được đối chiếu với event JSON (đây là kiểm tra thủ công, không phải test suite). Với `video1.mp4`, frame khoảng 3.0–3.2s có icon gục trung tâm và dòng kill feed đọc được bằng mắt là `knocked down`; frame khoảng 14.3–15.0s có icon gục và số đỏ. Các pha này không có trong danh sách detector cũ (OCR không nhận ổn định dòng chữ và icon chỉ xuất hiện ngắn), nên phải ghi là pha knock quan sát được nhưng detector bỏ sót, không đổi thành Headshot/Kill. Các mốc 24.2/25.2, 38.2/38.4, 55.0 và 65.4/66.0 có candidate tương ứng; những mốc đó vẫn cần xem frame vì phần lớn là uncertain.
+
+Với `video2.mp4`, rà các khoảng 0–58.7s và xem kỹ 7–8s, 10s, 15s, 38–39s, 44–45s, 56–57s: icon gục/số đỏ quan sát được trùng các Knock candidate hiện có, còn Head Reaper 57.0 vẫn chỉ là OCR uncertain. Không có bằng chứng đủ để khẳng định Headshot, kill, phe hoặc audio ở các mốc này; cũng không dùng ảnh 1 giây để tuyên bố không còn pha ngắn nào khác. Cắt thiếu đầu/cuối và gộp clip là vấn đề khác với detector bỏ sót: khi rà cut, cần đối chiếu từng `start_seconds`/`end_seconds` trong manifest với VOD.
+
+Detector hiện chỉ thêm pattern OCR `Knock`/`knocked down` dưới dạng candidate uncertain và giữ rule icon + hint damage; pattern OCR không phải xác nhận kill. Do chưa có classifier icon/âm thanh và OCR dòng kill feed phụ thuộc bố cục, hai pha video1 nêu trên vẫn có thể bị bỏ sót ở sample-fps thấp; tăng `--sample-fps` chỉ là cách khảo sát tốn CPU hơn, không phải bảo đảm tổng quát. Không claim detector đã bao phủ toàn bộ pha của hai VOD hay các VOD khác.
+
+Lượt rerun full sau thay đổi cho video1 bằng Docker cho thấy chi phí thực tế cao hơn dự kiến (container chạy hơn 34 phút do nhiều lần Tesseract và đã được dừng để không tiếp tục tiêu CPU); stdout chưa tạo JSON hợp lệ nên không dùng lượt dở dang làm bằng chứng và chưa tạo clip mới từ lượt đó. Các thư mục `clips/cut-review-*-mergefix/` được ghi ở phần trên là output của lượt trước, không phải xác nhận detector đã sửa xong; cần chạy riêng có kiểm soát hoặc giảm phạm vi mẫu trước khi dùng output cho cắt.
+
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
 1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ xem `confirmed` là vượt ngưỡng heuristic và đối chiếu frame trước khi dùng.

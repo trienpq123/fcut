@@ -15,6 +15,12 @@ from typing import Any
 EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
     ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
+    # Some landscape HUDs expose the downed phase as kill-feed text rather
+    # than the centered icon.  Keep this as a knock candidate only; it must
+    # never promote a kill/headshot or receive a score by itself.
+    # OCR may insert a few glyphs in the weapon/marker text (for example
+    # ``knockgittown``); keep this permissive but require both anchors.
+    ("Knock", re.compile(r"\bKNOCK\w{0,8}DOWN\b")),
     ("Double", re.compile(r"\bDOUBLE\b")),
     ("Triple", re.compile(r"\bTRIPLE\b")),
     ("Quadra", re.compile(r"\bQUADRA\b")),
@@ -468,9 +474,9 @@ def detect_events(
                             "text": text,
                         }
                     )
-                # Keep a separate knock candidate when the observed icon and
-                # red-number OCR overlap in one sampled frame. This does not
-                # turn a knock into a kill/headshot or count as 2/3 evidence.
+                # Keep a separate knock candidate when icon and an independent
+                # red-number/shape hint overlap. Both remain uncertain and
+                # never count as kill/2-of-3.
                 knock_icon = knock_icon_signal(frame, cv2)
                 damage = red_damage_signal(frame, cv2, pytesseract)
                 if knock_icon["observed"] and (
