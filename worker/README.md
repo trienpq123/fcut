@@ -1,6 +1,6 @@
 # Worker detect
 
-`detect.py` là detector MVP cho Free Fire. Script đọc video theo mẫu frame, OCR kill feed ở hai vùng tương đối (góc phải phía trên và vùng giữa-phía dưới cho layout 16:9), dò thêm damage đỏ và transient âm thanh, rồi chỉ xác nhận event khi ít nhất 2/3 tín hiệu cùng thời gian. Script không suy ra 1v4, thắng round hay cắt/render video.
+`detect.py` là detector MVP cho Free Fire. Script đọc video theo mẫu frame, OCR kill feed ở các vùng tương đối (góc phải phía trên, vùng giữa-phía trên và vùng giữa-phía dưới cho layout 16:9), dò thêm damage đỏ, biểu tượng gục và transient âm thanh, rồi chỉ xác nhận kill-feed event khi ít nhất 2/3 tín hiệu cùng thời gian. Script không suy ra 1v4, thắng round hay cắt/render video.
 
 ## Nguồn rule và phạm vi
 
@@ -9,11 +9,18 @@ Rule sản phẩm được đối chiếu từ `Tong-Hop-Gon-Gang-Final.xlsx` (s
 Phạm vi detector hiện tại:
 
 - OCR nhận `Headshot`, `Head Reaper`, `Double`, `Triple`, `Quadra`; OCR xác nhận qua ba frame lân cận quanh candidate. `Head Reaper` là nhãn HUD được workbook quy về nhóm Headshot, nhưng vẫn giữ tên quan sát được trong JSON.
+- Khi thấy cụm biểu tượng gục tương đối ở vùng giữa-phía trên đồng thời OCR được số trên mask đỏ, detector tạo event `Knock` với `classification: "knock_candidate"`, giữ từng frame và gợi ý damage. Heuristic này chỉ giúp định vị pha có thể là knock; không phân biệt chắc phe, không xác nhận kill/headshot và không được cộng vào rule 2/3 cũ.
 - Damage đỏ chỉ được tính là tín hiệu khi OCR chữ số trên mask đỏ đọc được giá trị từ 100 trở lên; tỷ lệ pixel đỏ chỉ là proxy tham khảo và không tính vào 2/3.
 - Audio chỉ ghi transient năng lượng PCM làm proxy; vì chưa có classifier tiếng headshot, proxy này không tính vào 2/3. Video không tiếng hoặc FFmpeg không đọc được audio sẽ ghi `audio_available: false`.
 - Tọa độ crop dùng tỷ lệ theo chiều rộng/cao, không dùng pixel cứng; `--layout auto` quét profile `top-right`, `center-top` và `lower-center`, có thể chọn một profile để khảo sát layout. Video landscape 1920×1080 đã phù hợp trực tiếp, còn layout khác vẫn cần chủ dự án xác nhận trước khi coi là đạt rule.
 - `status: "confirmed"` chỉ là trạng thái thuật toán vượt ngưỡng heuristic của ít nhất 2 tín hiệu; không phải bằng chứng đã xác minh bằng mắt. OCR số đỏ có thể đọc nhầm HUD/số khác và audio chưa có classifier, nên mọi `confirmed` vẫn cần đối chiếu frame; chưa hỗ trợ xác nhận cặp damage+audio khi thiếu OCR.
 - Không có tín hiệu đủ mạnh thì không tự thêm event; không có UI Cắt Tay trong task này nên không tự bịa fallback đó.
+
+### Rule biểu tượng gục khác rule 2/3
+
+Workbook yêu cầu kill-feed, damage đỏ và tiếng headshot là ba tín hiệu, trong đó tối thiểu hai tín hiệu trùng thời gian mới được xem là mốc heuristic. Biểu tượng gục là tín hiệu quan sát bổ sung để tìm candidate (đặc biệt khi video không có kill feed), không thay thế kill feed và không được tính như headshot hoặc kill. Detector chỉ ghi `Knock` ở trạng thái `uncertain`, kèm `signals.knock_icon` và `hints: ["damage_red_candidate"]`; người dùng phải xem lại frame để phân biệt knock, kill hoặc headshot.
+
+Heuristic icon dùng tỷ lệ khung hình, cụm màu vàng có vùng trắng lân cận và không dùng tọa độ pixel cố định. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
 
 ## Chạy bằng Docker Compose (khuyến nghị)
 
@@ -106,6 +113,8 @@ Lần chạy Docker trước đây trên video dài khoảng 67,5 giây chỉ tr
 
 Trước thay đổi, detector trả `events=[]` trên video2 (1024×576, khoảng 58,7 giây). Sau khi thêm nhãn OCR `Head Reaper` và profile `center-top` vào `auto`, chạy lại trả một candidate `Head Reaper` tại 57.0s với ba frame OCR, nhưng `status: "uncertain"` vì không có damage-number OCR hoặc audio classifier; đây là tăng khả năng quan sát nhãn, không phải xác nhận kill hay phần trăm chính xác.
 
+Khi chỉ xem frame (không chạy detector trong task này), đoạn khoảng 7–8s cho thấy số đỏ trên vùng gameplay và biểu tượng người gục màu trắng/vàng ở gần giữa-phía trên; bằng ảnh này chưa thể xác định là headshot, kill hay phe của nhân vật. Bản sửa bổ sung candidate `Knock` khi hai gợi ý hình ảnh đó trùng trên một frame lấy mẫu, nhưng chưa được chạy lại video2; chủ dự án cần kiểm tra JSON và frame thật trước khi dùng kết quả.
+
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
 1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ xem `confirmed` là vượt ngưỡng heuristic và đối chiếu frame trước khi dùng.
@@ -115,5 +124,6 @@ Trước thay đổi, detector trả `events=[]` trên video2 (1024×576, khoả
 5. VOD có Double/Triple/Quadra: kiểm tra nhãn đúng trong OCR frames; Quadra chỉ là nhãn OCR quan sát được, không tự suy ra thắng round.
 6. Sai đường dẫn, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
 7. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
+8. Pha có biểu tượng gục + số đỏ: mong đợi có thể xuất hiện `event: "Knock"`, `classification: "knock_candidate"`, `status: "uncertain"`; kiểm tra `signals.knock_icon.frames` và `hints`, không đổi candidate này thành Headshot/Kill nếu thiếu kill feed hoặc tín hiệu đã xác minh khác. Nếu không thấy đủ icon và OCR số, không tạo kết quả giả.
 
-Chưa kiểm chứng detector trên 3 VOD và chưa chạy test suite; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, chưa có classifier audio và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.
+Chưa kiểm chứng detector trên 3 VOD và chưa chạy detector lại sau heuristic knock; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, icon heuristic chưa phải classifier và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.
