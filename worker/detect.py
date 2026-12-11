@@ -81,12 +81,14 @@ def detect_events(
     events: list[dict[str, Any]] = []
     last_observed: dict[str, float] = {}
     frame_index = 0
+    frames_read = 0
 
     try:
         while True:
             ok, frame = capture.read()
             if not ok:
                 break
+            frames_read += 1
             if frame_index % frame_step != 0:
                 frame_index += 1
                 continue
@@ -115,6 +117,8 @@ def detect_events(
                 )
                 last_observed[label] = timestamp
             frame_index += 1
+        if frames_read == 0:
+            raise RuntimeError("Không đọc được frame nào từ video")
     finally:
         capture.release()
 

@@ -38,7 +38,8 @@ Stdout luôn là một JSON object khi chạy thành công:
 1. Video có overlay `Headshot`: chạy CLI, mong đợi JSON có `event: "Headshot"` và thời điểm không âm.
 2. Video có `Double` hoặc `Triple`: mong đợi đúng nhãn quan sát được; script không thêm trường `1v4`.
 3. Video không có ba nhãn: mong đợi `{"events":[]}`.
-4. Đường dẫn không tồn tại hoặc `--sample-fps 0`: mong đợi thông báo ở stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
-5. Overlay kéo dài nhiều frame: mong đợi không có một bản ghi cho từng frame; mỗi bản ghi có `frame` và `observed_at_seconds`.
+4. Đường dẫn không tồn tại, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi thông báo ở stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
+5. Video đọc được ít nhất một frame nhưng kết thúc bình thường: không coi EOF sau các frame hợp lệ là lỗi; mong đợi JSON kết quả.
+6. Overlay kéo dài nhiều frame: mong đợi không có một bản ghi cho từng frame; mỗi bản ghi có `frame` và `observed_at_seconds`.
 
 Chưa chạy video, OCR, FFmpeg hay test tự động theo quy định của task; độ chính xác trên 3 VOD chưa được kiểm chứng.
