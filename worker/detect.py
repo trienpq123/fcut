@@ -94,28 +94,36 @@ def detect_events(
                 continue
 
             height, width = frame.shape[:2]
-            # Kill feed của Free Fire nằm ở dải phía trên bên phải; giữ vùng
-            # tương đối để dùng được cho các độ phân giải khác nhau.
-            crop = frame[0 : int(height * 0.35), int(width * 0.55) : width]
-            raw_text = pytesseract.image_to_string(crop, config="--psm 6")
-            text = normalise_ocr_text(raw_text)
             timestamp = frame_index / fps
 
-            for label in find_events(text):
-                # Overlay thường còn trên màn hình nhiều frame. Cho phép ghi
-                # lại cùng nhãn sau khoảng trống đủ dài cho một sự kiện mới.
-                if timestamp - last_observed.get(label, float("-inf")) < 1.5:
+            # Một số VOD hiển thị kill feed ở góc phải phía trên, còn video
+            # 16:9 này hiển thị nó ở giữa-phía dưới. Quét cả hai vùng tương đối
+            # để không phụ thuộc vào độ phân giải.
+            crops = (
+                frame[0 : int(height * 0.35), int(width * 0.55) : width],
+                frame[
+                    int(height * 0.60) : int(height * 0.90),
+                    int(width * 0.20) : int(width * 0.85),
+                ],
+            )
+            for crop in crops:
+                raw_text = pytesseract.image_to_string(crop, config="--psm 6")
+                text = normalise_ocr_text(raw_text)
+                for label in find_events(text):
+                    # Overlay thường còn trên màn hình nhiều frame. Cho phép ghi
+                    # lại cùng nhãn sau khoảng trống đủ dài cho một sự kiện mới.
+                    if timestamp - last_observed.get(label, float("-inf")) < 1.5:
+                        last_observed[label] = timestamp
+                        continue
+                    events.append(
+                        {
+                            "event": label,
+                            "observed_at_seconds": round(timestamp, 3),
+                            "frame": frame_index,
+                            "ocr_text": text,
+                        }
+                    )
                     last_observed[label] = timestamp
-                    continue
-                events.append(
-                    {
-                        "event": label,
-                        "observed_at_seconds": round(timestamp, 3),
-                        "frame": frame_index,
-                        "ocr_text": text,
-                    }
-                )
-                last_observed[label] = timestamp
             frame_index += 1
         if frames_read == 0:
             raise RuntimeError("Không đọc được frame nào từ video")
