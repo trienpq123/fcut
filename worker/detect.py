@@ -146,9 +146,19 @@ def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
     ).astype("uint8")
     count, labels, stats, _ = cv2.connectedComponentsWithStats(yellow, 8)
     candidates: list[dict[str, Any]] = []
+    roi_area = max(1, roi.shape[0] * roi.shape[1])
+    roi_width = max(1, roi.shape[1])
+    roi_height = max(1, roi.shape[0])
     for index in range(1, count):
         x, y, box_width, box_height, area = stats[index]
-        if not (120 <= area <= 700 and 12 <= box_width <= 45 and 12 <= box_height <= 45):
+        area_ratio = area / roi_area
+        width_ratio = box_width / roi_width
+        height_ratio = box_height / roi_height
+        if not (
+            0.002 <= area_ratio <= 0.03
+            and 0.025 <= width_ratio <= 0.10
+            and 0.08 <= height_ratio <= 0.35
+        ):
             continue
         pad_x = max(1, int(box_width * 1.4))
         pad_y = max(1, int(box_height * 1.4))
@@ -157,16 +167,18 @@ def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
             max(0, x - pad_x) : min(hsv.shape[1], x + box_width + pad_x),
         ]
         white_pixels = int(((near[:, :, 1] <= 90) & (near[:, :, 2] >= 170)).sum())
+        white_ratio = white_pixels / max(1, near.shape[0] * near.shape[1])
         candidates.append(
             {
                 "x_ratio": round((left + x) / width, 4),
                 "y_ratio": round((top + y) / height, 4),
                 "yellow_area": int(area),
-                "white_nearby": white_pixels,
+                "yellow_area_ratio": round(area_ratio, 5),
+                "white_nearby_ratio": round(white_ratio, 5),
             }
         )
-    best = max(candidates, key=lambda item: item["white_nearby"], default=None)
-    observed = best is not None and best["white_nearby"] >= 100
+    best = max(candidates, key=lambda item: item["white_nearby_ratio"], default=None)
+    observed = best is not None and best["white_nearby_ratio"] >= 0.08
     return {
         "observed": observed,
         "candidate": best,

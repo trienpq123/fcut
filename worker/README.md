@@ -20,7 +20,9 @@ Phạm vi detector hiện tại:
 
 Workbook yêu cầu kill-feed, damage đỏ và tiếng headshot là ba tín hiệu, trong đó tối thiểu hai tín hiệu trùng thời gian mới được xem là mốc heuristic. Biểu tượng gục là tín hiệu quan sát bổ sung để tìm candidate (đặc biệt khi video không có kill feed), không thay thế kill feed và không được tính như headshot hoặc kill. Detector chỉ ghi `Knock` ở trạng thái `uncertain`, kèm `signals.knock_icon` và `hints: ["damage_red_candidate"]`; người dùng phải xem lại frame để phân biệt knock, kill hoặc headshot.
 
-Heuristic icon dùng tỷ lệ khung hình, cụm màu vàng có vùng trắng lân cận và không dùng tọa độ pixel cố định. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
+Heuristic icon dùng tỷ lệ khung hình và tỷ lệ diện tích/kích thước thành phần trong ROI, cụm màu vàng có vùng trắng lân cận và không dùng ngưỡng pixel gốc cố định. ROI mặc định là x 25–75%, y 5–30%; giả định này phù hợp với frame video2 đã xem, chưa chứng minh cho mọi HUD/dọc/facecam. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
+
+Mỗi frame mẫu hiện chạy OCR cho các crop layout và thêm một lần OCR chữ số trên mask đỏ; ở `--sample-fps 5`, một frame có thể cần nhiều lệnh Tesseract nên VOD dài sẽ tốn CPU/thời gian và chưa có cache/batching. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
 
 ## Chạy bằng Docker Compose (khuyến nghị)
 
@@ -125,5 +127,6 @@ Khi chỉ xem frame (không chạy detector trong task này), đoạn khoảng 7
 6. Sai đường dẫn, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
 7. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
 8. Pha có biểu tượng gục + số đỏ: mong đợi có thể xuất hiện `event: "Knock"`, `classification: "knock_candidate"`, `status: "uncertain"`; kiểm tra `signals.knock_icon.frames` và `hints`, không đổi candidate này thành Headshot/Kill nếu thiếu kill feed hoặc tín hiệu đã xác minh khác. Nếu không thấy đủ icon và OCR số, không tạo kết quả giả.
+9. Video2 576p: dùng frame quanh 7–8s để kiểm tra icon và số đỏ ở tỷ lệ ROI, sau đó chủ dự án tự chạy detector; mong đợi candidate (nếu có) vẫn `uncertain`, không dùng kết quả đó để khẳng định Headshot/Kill. Dùng bản sao cùng nội dung đã resize 1080p và một bản dọc để kiểm tra rằng JSON chỉ thay đổi theo bằng chứng quan sát được, không vì ngưỡng pixel gốc; nếu icon bị crop/đổi vị trí thì ghi `chưa quan sát được` và không coi là lỗi đã giải quyết.
 
 Chưa kiểm chứng detector trên 3 VOD và chưa chạy detector lại sau heuristic knock; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, icon heuristic chưa phải classifier và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.
