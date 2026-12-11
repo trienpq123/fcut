@@ -19,6 +19,7 @@ from typing import Any
 EVENT_SCORES = {"Triple": 30.0, "Headshot": 15.0}
 PRE_SECONDS = 3.0
 POST_SECONDS = 2.0
+MERGE_GAP_SECONDS = 3.0
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
 
@@ -161,7 +162,12 @@ def group_intervals(
     for event in sorted(events, key=lambda item: item.observed_at_seconds):
         start = max(0.0, event.observed_at_seconds - pre_seconds)
         end = min(duration, event.observed_at_seconds + post_seconds)
-        if groups and start <= groups[-1].end:
+        previous_event = groups[-1].events[-1] if groups else None
+        if (
+            previous_event is not None
+            and event.observed_at_seconds - previous_event.observed_at_seconds
+            < MERGE_GAP_SECONDS
+        ):
             groups[-1].end = max(groups[-1].end, end)
             groups[-1].events.append(event)
         else:
@@ -283,7 +289,11 @@ def build_manifest(
         "video": str(video),
         "output_dir": str(output_dir),
         "duration_seconds": round(duration, 3),
-        "interval_rule": {"pre_seconds": pre_seconds, "post_seconds": post_seconds},
+        "interval_rule": {
+            "pre_seconds": pre_seconds,
+            "post_seconds": post_seconds,
+            "merge_when_event_gap_seconds_less_than": MERGE_GAP_SECONDS,
+        },
         "target_resolution": [OUTPUT_WIDTH, OUTPUT_HEIGHT],
         "clips": clips,
         "limitations": [
