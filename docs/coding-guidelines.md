@@ -38,17 +38,18 @@ Ví dụ: một trang liệt kê clip có thể truy vấn Eloquent trực tiế
 - Gọi chương trình ngoài bằng danh sách đối số, không ghép lệnh shell từ dữ liệu người dùng. Kiểm tra lỗi, trả thông báo hữu ích, không che giấu thất bại.
 - Giao tiếp giữa Laravel và worker phải được ghi rõ theo giao diện thực tế đã thống nhất: tham số, cấu trúc JSON, đường dẫn đầu ra và cách báo lỗi. Khi dùng JSON trên stdout, đưa chẩn đoán sang stderr và trả mã thoát khác 0 khi lỗi. Dữ liệu và điểm số chỉ phản ánh những gì thực sự được phát hiện; không suy ra 1v4 từ Headshot/Double/Triple khi chưa có bằng chứng.
 - Khai báo phiên bản Python được hỗ trợ và dependency thực sự cần, hướng dẫn tạo môi trường ảo và chạy worker; không tự cài thêm công cụ nếu dự án chưa cần. Tách phụ thuộc Python khỏi công cụ hệ thống như FFmpeg và Tesseract trong hướng dẫn.
-- Test logic quan trọng với dữ liệu nhỏ; chỉ nói đã thử video/FFmpeg/OCR thật khi thực sự đã chạy. Với mỗi task Python, PR giải thích ngắn luồng dữ liệu, các hàm/thư viện chính và một ví dụ chạy thực tế nếu có.
+- Chỉ nói đã thử video/FFmpeg/OCR thật khi thực sự đã chạy. Với mỗi task Python, PR giải thích ngắn luồng dữ liệu, các hàm/thư viện chính và ví dụ cách dùng nếu có.
 
 ## UI và kiểm thử
 
 - Tham khảo bản mẫu Tử Chiến Clips, sáng tạo phù hợp sản phẩm và hỗ trợ cả light/dark. Giữ luồng MVP đơn giản, dễ đọc, dễ thao tác.
-- Kiểm thử tương xứng thay đổi: ưu tiên hành vi quan trọng và lỗi thực tế, tránh test chỉ lặp lại implementation. Chạy các lệnh phù hợp có sẵn; báo rõ lệnh, kết quả và giới hạn môi trường.
+- Chủ dự án tự kiểm thử: agent không chạy test, không viết test tự động mới. Trong PR, liệt kê các test case thủ công chính với bước thực hiện và kết quả mong đợi để chủ dự án tự kiểm tra. Không khẳng định các case đã đạt khi chưa được kiểm tra.
+- Giữ nguyên các test đã có, trừ khi chủ dự án yêu cầu thay đổi. Nếu có kết quả kiểm thử từ trước chỉ đạo này, ghi rõ đó là kết quả trước đó và không thay thế việc chủ dự án tự kiểm thử.
 - Không đưa dữ liệu mẫu, trạng thái giả hay kết quả mock ra như kết quả thật của người dùng.
 
 ## Task và PR
 
 - Một task có phạm vi rõ và PR riêng; nêu phụ thuộc PR khác nếu có. Không tự ý commit, push hoặc tạo PR từ workspace dùng chung khi có thể lẫn thay đổi của agent khác; điều phối viên tách và kiểm tra phần việc trước.
-- PR viết bằng tiếng Việt, giải thích: mục tiêu và thay đổi; cách hoạt động; vì sao chọn hoặc không chọn layer; cách chạy/kiểm thử, kết quả và hạn chế.
+- PR viết bằng tiếng Việt, giải thích: mục tiêu và thay đổi; cách hoạt động; vì sao chọn hoặc không chọn layer; test case thủ công chính và hạn chế chưa kiểm chứng.
 - Giải thích các khái niệm Laravel 12 và Python mới xuất hiện trong task bằng ngôn ngữ dễ hiểu, kèm ví dụ ngắn khi có ích. Không biến PR đơn giản thành bài giảng dài.
-- Khi gặp lỗi, xác định nguyên nhân, sửa trong phạm vi, kiểm tra lại và ghi bài học ngắn nếu giúp tránh lỗi lặp lại. Không tự ý thay đổi quy tắc hay mở rộng scope chỉ vì dự đoán rủi ro.
+- Khi gặp lỗi, xác định nguyên nhân, sửa trong phạm vi và ghi bài học ngắn nếu giúp tránh lỗi lặp lại; mô tả cách chủ dự án có thể kiểm tra lại. Không tự ý thay đổi quy tắc hay mở rộng scope chỉ vì dự đoán rủi ro.
