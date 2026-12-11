@@ -51,5 +51,5 @@ Ví dụ: một trang liệt kê clip có thể truy vấn Eloquent trực tiế
 
 - Một task có phạm vi rõ và PR riêng; nêu phụ thuộc PR khác nếu có. Không tự ý commit, push hoặc tạo PR từ workspace dùng chung khi có thể lẫn thay đổi của agent khác; điều phối viên tách và kiểm tra phần việc trước.
 - PR viết bằng tiếng Việt, giải thích: mục tiêu và thay đổi; cách hoạt động; vì sao chọn hoặc không chọn layer; test case thủ công chính và hạn chế chưa kiểm chứng.
-- Giải thích các khái niệm Laravel 12 và Python mới xuất hiện trong task bằng ngôn ngữ dễ hiểu, kèm ví dụ ngắn khi có ích. Không biến PR đơn giản thành bài giảng dài.
+- Giải thích các khái niệm Laravel và Python mới xuất hiện trong task, theo đúng phiên bản được khai báo trong dự án, bằng ngôn ngữ dễ hiểu, kèm ví dụ ngắn khi có ích. Không biến PR đơn giản thành bài giảng dài.
 - Khi gặp lỗi, xác định nguyên nhân, sửa trong phạm vi và ghi bài học ngắn nếu giúp tránh lỗi lặp lại; mô tả cách chủ dự án có thể kiểm tra lại. Không tự ý thay đổi quy tắc hay mở rộng scope chỉ vì dự đoán rủi ro.
