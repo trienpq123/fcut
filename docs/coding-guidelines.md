@@ -31,10 +31,14 @@ Ví dụ: một trang liệt kê clip có thể truy vấn Eloquent trực tiế
 
 ## Python worker
 
-- Phân chia theo trách nhiệm hiện có: phát hiện, cắt và preset. Dùng hàm nhỏ, tên rõ, type hints khi hữu ích và `pathlib` cho đường dẫn; không dựng framework hoặc base detector cho một game.
+- Chọn cách tổ chức theo **module và hàm**: `detect.py` tìm sự kiện, `cut.py` chấm điểm/cắt, `preset.py` chứa xử lý hiệu ứng. Đây là ranh giới trách nhiệm, không phải yêu cầu tạo class hay layer cho từng thao tác.
+- Dùng hàm cho logic ngắn và độc lập. Dùng class hoặc `dataclass` khi cần gom trạng thái/dữ liệu có cấu trúc hoặc hành vi đi cùng nhau; không dùng class chỉ để chứa một hàm. Chỉ tạo base class, interface hoặc module common khi có nhu cầu thực tế theo nguyên tắc chung ở trên.
+- Theo quy ước Python: `snake_case` cho tên hàm/biến, `PascalCase` cho class; viết hàm dễ đọc, có type hints hữu ích ở ranh giới và xử lý dữ liệu. Docstring giải thích mục đích hoặc hành vi không hiển nhiên, không lặp lại tên hàm. Dùng `pathlib` cho đường dẫn.
+- Ví dụ: `detect_events(video_path)` trả danh sách sự kiện; `cut_clip(video_path, event, output_path)` dùng sự kiện đó để cắt. Đây là ví dụ để hiểu trách nhiệm, không khẳng định chữ ký hiện tại đã như vậy.
 - Gọi chương trình ngoài bằng danh sách đối số, không ghép lệnh shell từ dữ liệu người dùng. Kiểm tra lỗi, trả thông báo hữu ích, không che giấu thất bại.
-- Giao tiếp giữa Laravel và worker phải được ghi rõ theo giao diện thực tế đã thống nhất; dữ liệu và điểm số chỉ phản ánh những gì thực sự được phát hiện. Không suy ra 1v4 từ Headshot/Double/Triple khi chưa có bằng chứng.
-- Khai báo dependency cần thiết và hướng dẫn chạy. Test logic quan trọng với dữ liệu nhỏ; chỉ nói đã thử video/FFmpeg/OCR thật khi thực sự đã chạy.
+- Giao tiếp giữa Laravel và worker phải được ghi rõ theo giao diện thực tế đã thống nhất: tham số, cấu trúc JSON, đường dẫn đầu ra và cách báo lỗi. Khi dùng JSON trên stdout, đưa chẩn đoán sang stderr và trả mã thoát khác 0 khi lỗi. Dữ liệu và điểm số chỉ phản ánh những gì thực sự được phát hiện; không suy ra 1v4 từ Headshot/Double/Triple khi chưa có bằng chứng.
+- Khai báo phiên bản Python được hỗ trợ và dependency thực sự cần, hướng dẫn tạo môi trường ảo và chạy worker; không tự cài thêm công cụ nếu dự án chưa cần. Tách phụ thuộc Python khỏi công cụ hệ thống như FFmpeg và Tesseract trong hướng dẫn.
+- Test logic quan trọng với dữ liệu nhỏ; chỉ nói đã thử video/FFmpeg/OCR thật khi thực sự đã chạy. Với mỗi task Python, PR giải thích ngắn luồng dữ liệu, các hàm/thư viện chính và một ví dụ chạy thực tế nếu có.
 
 ## UI và kiểm thử
 
