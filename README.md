@@ -23,9 +23,14 @@ Mở `http://127.0.0.1:8000`; route `/` chỉ là welcome scaffold. Không có t
 Yêu cầu Docker Engine và Docker Compose v2:
 
 ```sh
+cp .env.example .env
 docker compose build
 docker compose up
 ```
+
+Trước khi chạy, sửa mật khẩu MySQL trong `.env` ở thư mục gốc. MySQL và Redis lần lượt mở ở `127.0.0.1:3306` và `127.0.0.1:6379`; phpMyAdmin ở `http://127.0.0.1:8080`, đăng nhập bằng `MYSQL_USER` và `MYSQL_PASSWORD` trong `.env`. Các cổng này chỉ dành cho máy local. MySQL và Redis lưu dữ liệu trong volume `fcut_mysql_data` và `fcut_redis_data`. Thông tin khởi tạo MySQL chỉ được áp dụng khi volume dữ liệu còn mới; đổi mật khẩu trong `.env` sau đó không tự đổi tài khoản đã tạo.
+
+Laravel hiện vẫn dùng SQLite và chưa kết nối MySQL hoặc Redis. Các service mới được chuẩn bị sẵn, chưa thay đổi database, cache hay queue của ứng dụng.
 
 `web` cài PHP dependencies lúc build từ `web/composer.lock`; package discovery chạy khi container khởi động. HTTP process chạy bằng user không đặc quyền `app`; entrypoint chuẩn bị quyền cho các mount trước khi hạ quyền; việc này có thể thay đổi chủ sở hữu của các thư mục được mount trên máy Linux. `worker` cài dependency Python nếu `worker/requirements-detect.txt` tồn tại và có FFmpeg/Tesseract; worker container hiện chỉ giữ môi trường chạy, chưa chạy pipeline. Compose giữ APP_KEY trong volume `fcut_web_runtime` và giữ SQLite trong `web/database`, nên restart không sinh key mới và không mất database; có thể xóa volume/database thủ công nếu muốn reset.
 
@@ -37,5 +42,7 @@ docker compose up
 2. Chạy `docker compose build`; mong đợi hai image build được, phụ thuộc được cài từ lockfile trong image, không cần vendor trong checkout.
 3. Chạy `docker compose up`, mở `http://127.0.0.1:8000`; mong đợi web container lắng nghe cổng 8000 và hiển thị welcome.
 4. Dừng rồi chạy lại Compose; mong đợi APP_KEY và dữ liệu SQLite vẫn được giữ trong volume/bind mount.
+5. Mở `http://127.0.0.1:8080`, đăng nhập bằng tài khoản MySQL trong `.env`; mong đợi thấy database được khai báo trong `MYSQL_DATABASE`.
+6. Chạy `docker compose exec redis redis-cli ping`; mong đợi nhận `PONG`. Tạo một khóa thử, khởi động lại Compose và kiểm tra khóa vẫn còn.
 
 Giới hạn: worker source chưa có trong scaffold này, nên Dockerfile.worker chỉ chuẩn bị môi trường và không xác nhận detector/cutter hoạt động.
