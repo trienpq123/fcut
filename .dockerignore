@@ -20,3 +20,7 @@ clips/*
 !clips/.gitkeep
 __pycache__
 *.pyc
+
+# Local workspaces and reference archives are not part of the image.
+/main/
+**/*.tar.gz
