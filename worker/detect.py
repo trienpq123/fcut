@@ -14,6 +14,7 @@ from typing import Any
 
 EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
+    ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
     ("Double", re.compile(r"\bDOUBLE\b")),
     ("Triple", re.compile(r"\bTRIPLE\b")),
     ("Quadra", re.compile(r"\bQUADRA\b")),
@@ -21,7 +22,7 @@ EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 OCR_DEDUPLICATION_SECONDS = 1.5
 OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
 AUDIO_SAMPLE_RATE = 16_000
-LAYOUTS = ("auto", "top-right", "lower-center")
+LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
 
 
 def parse_args() -> argparse.Namespace:
@@ -44,7 +45,7 @@ def parse_args() -> argparse.Namespace:
         "--layout",
         choices=LAYOUTS,
         default="auto",
-        help="Profile vùng OCR: auto, top-right hoặc lower-center (mặc định: auto)",
+        help="Profile vùng OCR: auto, top-right, center-top hoặc lower-center (mặc định: auto)",
     )
     return parser.parse_args()
 
@@ -64,8 +65,13 @@ def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
     height, width = frame.shape[:2]
     regions = {
         "top-right": ((0.0, 0.35, 0.55, 1.0),),
+        "center-top": ((0.10, 0.40, 0.35, 0.75),),
         "lower-center": ((0.60, 0.90, 0.20, 0.85),),
-        "auto": ((0.0, 0.35, 0.55, 1.0), (0.60, 0.90, 0.20, 0.85)),
+        "auto": (
+            (0.0, 0.35, 0.55, 1.0),
+            (0.10, 0.40, 0.35, 0.75),
+            (0.60, 0.90, 0.20, 0.85),
+        ),
     }
     return tuple(
         frame[int(height * top) : int(height * bottom), int(width * left) : int(width * right)]

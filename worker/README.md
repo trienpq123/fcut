@@ -8,10 +8,10 @@ Rule sản phẩm được đối chiếu từ `Tong-Hop-Gon-Gang-Final.xlsx` (s
 
 Phạm vi detector hiện tại:
 
-- OCR nhận `Headshot`, `Double`, `Triple`, `Quadra`; OCR xác nhận qua ba frame lân cận quanh candidate.
+- OCR nhận `Headshot`, `Head Reaper`, `Double`, `Triple`, `Quadra`; OCR xác nhận qua ba frame lân cận quanh candidate. `Head Reaper` là nhãn HUD được workbook quy về nhóm Headshot, nhưng vẫn giữ tên quan sát được trong JSON.
 - Damage đỏ chỉ được tính là tín hiệu khi OCR chữ số trên mask đỏ đọc được giá trị từ 100 trở lên; tỷ lệ pixel đỏ chỉ là proxy tham khảo và không tính vào 2/3.
 - Audio chỉ ghi transient năng lượng PCM làm proxy; vì chưa có classifier tiếng headshot, proxy này không tính vào 2/3. Video không tiếng hoặc FFmpeg không đọc được audio sẽ ghi `audio_available: false`.
-- Tọa độ crop dùng tỷ lệ theo chiều rộng/cao, không dùng pixel cứng; `--layout auto` quét profile `top-right` và `lower-center`, có thể chọn một profile để khảo sát layout. Video landscape 1920×1080 đã phù hợp trực tiếp, còn layout khác vẫn cần chủ dự án xác nhận trước khi coi là đạt rule.
+- Tọa độ crop dùng tỷ lệ theo chiều rộng/cao, không dùng pixel cứng; `--layout auto` quét profile `top-right`, `center-top` và `lower-center`, có thể chọn một profile để khảo sát layout. Video landscape 1920×1080 đã phù hợp trực tiếp, còn layout khác vẫn cần chủ dự án xác nhận trước khi coi là đạt rule.
 - `status: "confirmed"` chỉ là trạng thái thuật toán vượt ngưỡng heuristic của ít nhất 2 tín hiệu; không phải bằng chứng đã xác minh bằng mắt. OCR số đỏ có thể đọc nhầm HUD/số khác và audio chưa có classifier, nên mọi `confirmed` vẫn cần đối chiếu frame; chưa hỗ trợ xác nhận cặp damage+audio khi thiếu OCR.
 - Không có tín hiệu đủ mạnh thì không tự thêm event; không có UI Cắt Tay trong task này nên không tự bịa fallback đó.
 
@@ -101,6 +101,10 @@ Stdout là một JSON object khi chạy thành công:
 ## Kết quả kiểm tra `video1.mp4` trước khi đổi rule
 
 Lần chạy Docker trước đây trên video dài khoảng 67,5 giây chỉ trả `events=[]` vì crop cũ x=55–100%, y=0–35% bỏ sót kill feed thực tế ở khoảng x=20–85%, y=60–90% của video 1920×1080. Khi chạy bản trước, 55.0s và 57.4s là ví dụ overlay liên tục bị tách do dedup chỉ cập nhật mốc khi tạo event; bản hiện tại gộp theo lần thấy nhãn liên tiếp và lần chạy lại trả các mốc 24.2s, 38.4s, 55.0s, 66.0s. Các kết quả video1 chỉ là candidate/heuristic cần đối chiếu frame, không phải claim độ chính xác trên 3 VOD.
+
+### Kết quả kiểm tra `video2.mp4`
+
+Trước thay đổi, detector trả `events=[]` trên video2 (1024×576, khoảng 58,7 giây). Sau khi thêm nhãn OCR `Head Reaper` và profile `center-top` vào `auto`, chạy lại trả một candidate `Head Reaper` tại 57.0s với ba frame OCR, nhưng `status: "uncertain"` vì không có damage-number OCR hoặc audio classifier; đây là tăng khả năng quan sát nhãn, không phải xác nhận kill hay phần trăm chính xác.
 
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
