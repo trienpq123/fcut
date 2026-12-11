@@ -1,0 +1,27 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /var/www/html/database/database.sqlite
+    volumes:
+      - ./web/storage:/var/www/html/storage
+      - ./web/database:/var/www/html/database
+      - fcut_web_runtime:/var/www/html/runtime
+      - ./uploads:/var/www/html/storage/app/private/uploads
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    volumes:
+      - ./worker:/opt/fcut/worker
+      - ./uploads:/opt/fcut/uploads
+      - ./clips:/opt/fcut/clips
+volumes:
+  fcut_web_runtime:
