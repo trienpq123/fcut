@@ -1,0 +1,132 @@
+# Worker detect
+
+`detect.py` là detector MVP cho Free Fire. Script đọc video theo mẫu frame, OCR kill feed ở các vùng tương đối (góc phải phía trên, vùng giữa-phía trên và vùng giữa-phía dưới cho layout 16:9), dò thêm damage đỏ, biểu tượng gục và transient âm thanh, rồi chỉ xác nhận kill-feed event khi ít nhất 2/3 tín hiệu cùng thời gian. Script không suy ra 1v4, thắng round hay cắt/render video.
+
+## Nguồn rule và phạm vi
+
+Rule sản phẩm được đối chiếu từ `Tong-Hop-Gon-Gang-Final.xlsx` (sheet `Tong Hop Gon Gang`, dòng 4 và 8–12) và `Phan-Tich-10-Video-Hot-Rule-Chuan.xlsx` (sheet `Rule Detect Chuan`). Hai workbook là nguồn rule đầu vào, không phải bằng chứng detector đã đạt độ chính xác; các claim thực nghiệm trong đó cần chủ dự án kiểm chứng trên VOD thật.
+
+Phạm vi detector hiện tại:
+
+- OCR nhận `Headshot`, `Head Reaper`, `Double`, `Triple`, `Quadra`; OCR xác nhận qua ba frame lân cận quanh candidate. `Head Reaper` là nhãn HUD được workbook quy về nhóm Headshot, nhưng vẫn giữ tên quan sát được trong JSON.
+- Khi thấy cụm biểu tượng gục tương đối ở vùng giữa-phía trên đồng thời OCR được số trên mask đỏ, detector tạo event `Knock` với `classification: "knock_candidate"`, giữ từng frame và gợi ý damage. Heuristic này chỉ giúp định vị pha có thể là knock; không phân biệt chắc phe, không xác nhận kill/headshot và không được cộng vào rule 2/3 cũ.
+- Damage đỏ chỉ được tính là tín hiệu khi OCR chữ số trên mask đỏ đọc được giá trị từ 100 trở lên; tỷ lệ pixel đỏ chỉ là proxy tham khảo và không tính vào 2/3.
+- Audio chỉ ghi transient năng lượng PCM làm proxy; vì chưa có classifier tiếng headshot, proxy này không tính vào 2/3. Video không tiếng hoặc FFmpeg không đọc được audio sẽ ghi `audio_available: false`.
+- Tọa độ crop dùng tỷ lệ theo chiều rộng/cao, không dùng pixel cứng; `--layout auto` quét profile `top-right`, `center-top` và `lower-center`, có thể chọn một profile để khảo sát layout. Video landscape 1920×1080 đã phù hợp trực tiếp, còn layout khác vẫn cần chủ dự án xác nhận trước khi coi là đạt rule.
+- `status: "confirmed"` chỉ là trạng thái thuật toán vượt ngưỡng heuristic của ít nhất 2 tín hiệu; không phải bằng chứng đã xác minh bằng mắt. OCR số đỏ có thể đọc nhầm HUD/số khác và audio chưa có classifier, nên mọi `confirmed` vẫn cần đối chiếu frame; chưa hỗ trợ xác nhận cặp damage+audio khi thiếu OCR.
+- Không có tín hiệu đủ mạnh thì không tự thêm event; không có UI Cắt Tay trong task này nên không tự bịa fallback đó.
+
+### Rule biểu tượng gục khác rule 2/3
+
+Workbook yêu cầu kill-feed, damage đỏ và tiếng headshot là ba tín hiệu, trong đó tối thiểu hai tín hiệu trùng thời gian mới được xem là mốc heuristic. Biểu tượng gục là tín hiệu quan sát bổ sung để tìm candidate (đặc biệt khi video không có kill feed), không thay thế kill feed và không được tính như headshot hoặc kill. Detector chỉ ghi `Knock` ở trạng thái `uncertain`, kèm `signals.knock_icon` và `hints: ["damage_red_candidate"]`; người dùng phải xem lại frame để phân biệt knock, kill hoặc headshot.
+
+Heuristic icon dùng tỷ lệ khung hình và tỷ lệ diện tích/kích thước thành phần trong ROI, cụm màu vàng có vùng trắng lân cận và không dùng ngưỡng pixel gốc cố định. ROI mặc định là x 25–75%, y 5–30%; giả định này phù hợp với frame video2 đã xem, chưa chứng minh cho mọi HUD/dọc/facecam. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
+
+Mỗi frame mẫu hiện chạy OCR cho các crop layout và thêm một lần OCR chữ số trên mask đỏ; ở `--sample-fps 5`, một frame có thể cần nhiều lệnh Tesseract nên VOD dài sẽ tốn CPU/thời gian và chưa có cache/batching. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
+
+## Chạy bằng Docker Compose (khuyến nghị)
+
+Không cần cài Python hoặc Tesseract trên máy host. Chạy các lệnh từ thư mục gốc của workspace:
+
+1. Tạo `.env` gốc chỉ khi file chưa tồn tại; lệnh này không ghi đè `.env` hiện có:
+
+   ```sh
+   if [ ! -f .env ]; then cp .env.example .env; fi
+   ```
+
+   Nếu vừa tạo file, đổi các mật khẩu mẫu trong `.env` trước khi dùng Compose. Không commit `.env`.
+
+2. Build image worker (cần build lại khi `requirements-detect.txt` hoặc `Dockerfile.worker` đổi):
+
+   ```sh
+   docker compose build worker
+   ```
+
+3. Đặt VOD cần xử lý vào thư mục `uploads/` của workspace, ví dụ `uploads/free-fire.mp4`, rồi chạy:
+
+   ```sh
+   docker compose run --rm worker python worker/detect.py uploads/free-fire.mp4
+   ```
+
+   Kết quả JSON được ghi trên stdout; lỗi được ghi trên stderr và có mã thoát khác 0.
+
+Compose mount `./worker` vào `/opt/fcut/worker` và `./uploads` vào `/opt/fcut/uploads` trong container. Worker nhìn thấy source và VOD của workspace, còn `--rm` dọn container tạm sau mỗi lần chạy; video không được đưa vào Git. Nếu chỉ sửa `detect.py`, source mount đã cập nhật nên có thể chạy lại; nếu sửa dependency thì build lại image.
+
+## Phụ thuộc trong image
+
+- Image dùng Python 3.11 (theo `Dockerfile.worker`).
+- Python packages: `opencv-python-headless`, `pytesseract`, `numpy` trong `requirements-detect.txt`.
+- Công cụ hệ thống trong image: Tesseract OCR và FFmpeg. Detector dùng FFmpeg để đọc PCM audio; nếu không có audio, phần OCR/damage vẫn có thể chạy nhưng audio proxy không được tính là tín hiệu.
+
+## Chạy local (tùy chọn)
+
+Chỉ dùng hướng dẫn này nếu chủ dự án muốn tự cài dependency trên máy; Docker Compose ở trên không cần các bước này.
+
+```sh
+python3.11 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r worker/requirements-detect.txt
+# macOS: brew install tesseract ffmpeg
+# Debian/Ubuntu: sudo apt-get install tesseract-ocr ffmpeg
+python worker/detect.py uploads/free-fire.mp4
+```
+
+## CLI và JSON
+
+Tùy chọn `--sample-fps` mặc định là 5; `--tesseract-cmd` chỉ cần khi chạy local và executable Tesseract không có trong `PATH`:
+
+```sh
+docker compose run --rm worker python worker/detect.py uploads/free-fire.mp4 --sample-fps 5
+```
+
+Stdout là một JSON object khi chạy thành công:
+
+```json
+{
+  "video": "uploads/free-fire.mp4",
+  "events": [
+    {
+      "event": "Headshot",
+      "status": "confirmed",
+      "observed_at_seconds": 12.4,
+      "frame": 62,
+      "evidence": ["ocr", "damage_red"],
+      "signals": {
+        "ocr": {"observed": true, "required_frames": 3},
+        "damage_red": {"observed": true, "damage_values": [137]},
+        "audio": {"available": true, "observed": false}
+      }
+    }
+  ],
+  "observability": {
+    "audio_available": true,
+    "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian"
+  }
+}
+```
+
+`observed_at_seconds` là thời điểm frame đầu tiên thấy candidate. `signals.ocr.frames` giữ text/nhãn của ba frame OCR; `signals.damage_red.frames` giữ từng frame, các chữ số đọc được và `red_ratio_proxy`; `signals.audio` giữ tình trạng audio và proxy transient. Dedup theo khoảng gián đoạn: mọi lần thấy cùng nhãn đều cập nhật mốc cuối, nên overlay liên tục quá 1,5 giây không tự tách thành event mới; chỉ tạo mốc mới sau khi không thấy nhãn ít nhất 1,5 giây. Nếu chỉ có một tín hiệu đã xác minh, record có `status: "uncertain"`; `confirmed` vẫn cần đối chiếu frame và không có nghĩa task nhận diện đã hoàn tất. Lỗi tham số/file đầu vào trả mã 2; lỗi đọc video/OCR trả mã 1 và chẩn đoán ở stderr.
+
+## Kết quả kiểm tra `video1.mp4` trước khi đổi rule
+
+Lần chạy Docker trước đây trên video dài khoảng 67,5 giây chỉ trả `events=[]` vì crop cũ x=55–100%, y=0–35% bỏ sót kill feed thực tế ở khoảng x=20–85%, y=60–90% của video 1920×1080. Khi chạy bản trước, 55.0s và 57.4s là ví dụ overlay liên tục bị tách do dedup chỉ cập nhật mốc khi tạo event; bản hiện tại gộp theo lần thấy nhãn liên tiếp và lần chạy lại trả các mốc 24.2s, 38.4s, 55.0s, 66.0s. Các kết quả video1 chỉ là candidate/heuristic cần đối chiếu frame, không phải claim độ chính xác trên 3 VOD.
+
+### Kết quả kiểm tra `video2.mp4`
+
+Trước heuristic knock, detector trả duy nhất candidate `Head Reaper` tại 57.0s (1024×576, khoảng 58,7 giây); OCR số đỏ không đọc được cụm damage mờ ở 7–8s nên không tạo Knock. Sau khi chỉ dùng cụm đỏ có hình dạng tương đối như một hint candidate (không phải damage evidence), thêm vị trí icon tương đối để loại cụm HUD/lan can; lần chạy Docker được ủy quyền trả các Knock candidate `uncertain` tại 7.2s, 10.0s, 15.0s, 38.8s, 44.6s, 56.0s và Head Reaper `uncertain` tại 57.0s. Đây là kết quả chạy thật trên video2, không phải claim độ chính xác chung.
+
+Đối chiếu frame thật cho thấy 7.0–8.0s có số đỏ và biểu tượng người gục trắng/vàng ở giữa-phía trên; các mốc 10.0s, 15.0s, 38.8s, 44.6s và 56.0s cũng hiện icon/đỏ tương tự, nhưng không thể từ đó xác định headshot, kill hoặc phe. Một mốc từng bị heuristic cũ kéo ra là khoảng 29.6s không có icon trong frame xem lại; bộ lọc vị trí tương đối hiện không còn trả mốc này, nhưng các Knock còn lại vẫn phải xem là chưa chắc chắn.
+
+## Case kiểm tra thủ công (chủ dự án chạy)
+
+1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ xem `confirmed` là vượt ngưỡng heuristic và đối chiếu frame trước khi dùng.
+2. VOD không tiếng nhưng có OCR + damage-number OCR: mong đợi `audio_available: false`; cặp damage+audio khi thiếu OCR chưa được hỗ trợ, và thiếu audio không được coi là audio có.
+3. Candidate chỉ có OCR hoặc tín hiệu không trùng thời gian: mong đợi record `uncertain`, không tuyên bố kill đã xác minh và không suy ra 1v4/thắng round.
+4. Một overlay kéo dài hơn 1,5 giây: mong đợi một record duy nhất; hai overlay cùng nhãn cách nhau ít nhất 1,5 giây: mong đợi hai mốc riêng.
+5. VOD có Double/Triple/Quadra: kiểm tra nhãn đúng trong OCR frames; Quadra chỉ là nhãn OCR quan sát được, không tự suy ra thắng round.
+6. Sai đường dẫn, video không đọc được frame đầu tiên hoặc `--sample-fps 0`: mong đợi stderr và mã thoát khác 0, stdout không chứa JSON kết quả.
+7. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
+8. Pha có biểu tượng gục + số đỏ: mong đợi có thể xuất hiện `event: "Knock"`, `classification: "knock_candidate"`, `status: "uncertain"`; kiểm tra `signals.knock_icon.frames`, `signals.damage_red.visual_hint_components` và `hints`, không đổi candidate này thành Headshot/Kill nếu thiếu kill feed hoặc tín hiệu đã xác minh khác. `damage_red_visual_hint` chỉ là cụm màu/hình dạng để không bỏ sót pha, không phải damage OCR và không được coi là bằng chứng chắc chắn. Nếu không thấy đủ icon và OCR số, không tạo kết quả giả.
+9. Video2 576p: dùng frame quanh 7–8s để kiểm tra icon và số đỏ ở tỷ lệ ROI, sau đó chủ dự án tự chạy detector; mong đợi candidate (nếu có) vẫn `uncertain`, không dùng kết quả đó để khẳng định Headshot/Kill. Dùng bản sao cùng nội dung đã resize 1080p và một bản dọc để kiểm tra rằng JSON chỉ thay đổi theo bằng chứng quan sát được, không vì ngưỡng pixel gốc; nếu icon bị crop/đổi vị trí thì ghi `chưa quan sát được` và không coi là lỗi đã giải quyết.
+
+Chưa kiểm chứng detector trên 3 VOD và chưa có claim tổng quát cho VOD khác; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, icon/visual hint heuristic chưa phải classifier và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Mỗi frame mẫu vẫn chạy nhiều OCR nên VOD dài tốn thời gian/CPU; lần chạy video2 này khoảng 1:57 theo log chủ dự án, chưa có benchmark hay cache. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.

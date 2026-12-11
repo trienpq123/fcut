@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+"""Detect Free Fire kill-feed events and retain their signal evidence."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
+    ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
+    ("Double", re.compile(r"\bDOUBLE\b")),
+    ("Triple", re.compile(r"\bTRIPLE\b")),
+    ("Quadra", re.compile(r"\bQUADRA\b")),
+)
+OCR_DEDUPLICATION_SECONDS = 1.5
+OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
+AUDIO_SAMPLE_RATE = 16_000
+LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Detect kill-feed bằng OCR, damage đỏ và tín hiệu audio."
+    )
+    parser.add_argument("video", type=Path, help="Đường dẫn video đầu vào")
+    parser.add_argument(
+        "--sample-fps",
+        type=float,
+        default=5.0,
+        help="Số frame tối đa đọc mỗi giây (mặc định: 5)",
+    )
+    parser.add_argument(
+        "--tesseract-cmd",
+        default=None,
+        help="Đường dẫn executable tesseract nếu không có trong PATH",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=LAYOUTS,
+        default="auto",
+        help="Profile vùng OCR: auto, top-right, center-top hoặc lower-center (mặc định: auto)",
+    )
+    return parser.parse_args()
+
+
+def normalise_ocr_text(text: str) -> str:
+    """Chuẩn hóa khoảng trắng để kết quả OCR ổn định khi dò từ khóa."""
+    return " ".join(text.upper().split())
+
+
+def find_events(text: str) -> list[str]:
+    """Trả các nhãn sự kiện có mặt nguyên văn trong một kết quả OCR."""
+    return [label for label, pattern in EVENT_PATTERNS if pattern.search(text)]
+
+
+def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
+    """Lấy vùng kill feed theo tỷ lệ, không hardcode pixel."""
+    height, width = frame.shape[:2]
+    regions = {
+        "top-right": ((0.0, 0.35, 0.55, 1.0),),
+        "center-top": ((0.10, 0.40, 0.35, 0.75),),
+        "lower-center": ((0.60, 0.90, 0.20, 0.85),),
+        "auto": (
+            (0.0, 0.35, 0.55, 1.0),
+            (0.10, 0.40, 0.35, 0.75),
+            (0.60, 0.90, 0.20, 0.85),
+        ),
+    }
+    return tuple(
+        frame[int(height * top) : int(height * bottom), int(width * left) : int(width * right)]
+        for top, bottom, left, right in regions[layout]
+    )
+
+
+def ocr_frame(frame: Any, pytesseract: Any, layout: str) -> tuple[list[str], str]:
+    texts: list[str] = []
+    for crop in crop_regions(frame, layout):
+        raw_text = pytesseract.image_to_string(crop, config="--psm 6")
+        texts.append(normalise_ocr_text(raw_text))
+    combined_text = " | ".join(text for text in texts if text)
+    return find_events(combined_text), combined_text
+
+
+def red_damage_visual_hint(frame: Any, cv2: Any) -> dict[str, Any]:
+    """Find red glyph-like clusters as a candidate-only hint.
+
+    This intentionally does not assert that the clusters are damage numbers:
+    red HUD effects and overlays can have the same shape.
+    """
+    height, width = frame.shape[:2]
+    top, bottom = int(height * 0.18), int(height * 0.55)
+    left, right = int(width * 0.20), int(width * 0.70)
+    roi = frame[top:bottom, left:right]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mask = (
+        ((hsv[:, :, 0] <= 12) | (hsv[:, :, 0] >= 165))
+        & (hsv[:, :, 1] >= 60)
+        & (hsv[:, :, 2] >= 60)
+    ).astype("uint8")
+    kernel_size = max(1, round(min(roi.shape[:2]) * 0.01))
+    mask = cv2.dilate(
+        mask,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size)),
+        iterations=1,
+    )
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    roi_area = max(1, roi.shape[0] * roi.shape[1])
+    components: list[dict[str, Any]] = []
+    for x, y, box_width, box_height, area in stats[1:]:
+        area_ratio = area / roi_area
+        if not (
+            0.002 <= area_ratio <= 0.03
+            and 0.05 <= box_width / max(1, roi.shape[1]) <= 0.25
+            and 0.05 <= box_height / max(1, roi.shape[0]) <= 0.25
+        ):
+            continue
+        components.append(
+            {
+                "x_ratio": round((left + x) / width, 4),
+                "y_ratio": round((top + y) / height, 4),
+                "area_ratio": round(area_ratio, 5),
+            }
+        )
+    return {
+        "observed": len(components) >= 2,
+        "components": components,
+        "method": "cụm đỏ có hình dạng tương đối; chỉ là hint candidate, không phải OCR damage",
+    }
+
+
+def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
+    """OCR số trên mask đỏ; tỷ lệ đỏ chỉ là proxy không tính vào 2/3.
+
+    Hai chữ số trở lên đủ để giữ một gợi ý damage cho candidate knock, nhưng
+    chỉ số từ 100 trở lên mới là tín hiệu damage hiện tại của rule 2/3.
+    """
+    height, width = frame.shape[:2]
+    roi = frame[
+        int(height * 0.15) : int(height * 0.75),
+        int(width * 0.15) : int(width * 0.85),
+    ]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    red_mask = (
+        ((hsv[:, :, 0] <= 10) | (hsv[:, :, 0] >= 170))
+        & (hsv[:, :, 1] >= 120)
+        & (hsv[:, :, 2] >= 120)
+    )
+    red_ratio = float(red_mask.mean())
+    masked = (red_mask.astype("uint8") * 255)
+    enlarged = cv2.resize(masked, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    text = normalise_ocr_text(
+        pytesseract.image_to_string(
+            enlarged,
+            config="--psm 11 -c tessedit_char_whitelist=0123456789",
+        )
+    )
+    damage_values = [int(value) for value in re.findall(r"\b\d{2,3}\b", text)]
+    observed = any(value >= 100 for value in damage_values)
+    visual_hint = red_damage_visual_hint(frame, cv2)
+    return {
+        "observed": observed,
+        "candidate_observed": bool(damage_values),
+        "visual_hint": visual_hint["observed"],
+        "visual_hint_components": visual_hint["components"],
+        "damage_values": damage_values,
+        "red_ratio_proxy": round(red_ratio, 5),
+        "threshold": 100,
+        "method": "OCR chữ số trên mask đỏ; visual_hint chỉ gợi ý, red_ratio_proxy không phải bằng chứng",
+    }
+
+
+def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
+    """Tìm cụm biểu tượng gục tương đối ở vùng giữa-phía trên.
+
+    Đây là heuristic hình học/màu để tạo knock candidate, không phải bộ nhận
+    dạng icon đã gán nhãn. Cần thấy cụm vàng có vùng trắng lân cận và nằm ở
+    phần giữa-phía trên của ROI; màu đỏ riêng lẻ không được dùng làm icon.
+    """
+    height, width = frame.shape[:2]
+    top, bottom = int(height * 0.05), int(height * 0.30)
+    left, right = int(width * 0.25), int(width * 0.75)
+    roi = frame[top:bottom, left:right]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    yellow = (
+        (hsv[:, :, 0] >= 15)
+        & (hsv[:, :, 0] <= 40)
+        & (hsv[:, :, 1] >= 100)
+        & (hsv[:, :, 2] >= 120)
+    ).astype("uint8")
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(yellow, 8)
+    candidates: list[dict[str, Any]] = []
+    roi_area = max(1, roi.shape[0] * roi.shape[1])
+    roi_width = max(1, roi.shape[1])
+    roi_height = max(1, roi.shape[0])
+    for index in range(1, count):
+        x, y, box_width, box_height, area = stats[index]
+        area_ratio = area / roi_area
+        width_ratio = box_width / roi_width
+        height_ratio = box_height / roi_height
+        if not (
+            0.002 <= area_ratio <= 0.03
+            and 0.025 <= width_ratio <= 0.10
+            and 0.08 <= height_ratio <= 0.35
+            and 0.30 <= x / roi_width <= 0.70
+            and 0.10 <= y / roi_height <= 0.70
+        ):
+            continue
+        pad_x = max(1, int(box_width * 1.4))
+        pad_y = max(1, int(box_height * 1.4))
+        near = hsv[
+            max(0, y - pad_y) : min(hsv.shape[0], y + box_height + pad_y),
+            max(0, x - pad_x) : min(hsv.shape[1], x + box_width + pad_x),
+        ]
+        white_pixels = int(((near[:, :, 1] <= 90) & (near[:, :, 2] >= 170)).sum())
+        white_ratio = white_pixels / max(1, near.shape[0] * near.shape[1])
+        candidates.append(
+            {
+                "x_ratio": round((left + x) / width, 4),
+                "y_ratio": round((top + y) / height, 4),
+                "yellow_area": int(area),
+                "yellow_area_ratio": round(area_ratio, 5),
+                "white_nearby_ratio": round(white_ratio, 5),
+            }
+        )
+    best = max(candidates, key=lambda item: item["white_nearby_ratio"], default=None)
+    observed = best is not None and best["white_nearby_ratio"] >= 0.08
+    return {
+        "observed": observed,
+        "candidate": best,
+        "method": "heuristic cụm vàng + vùng trắng tương đối; chưa phải classifier icon",
+    }
+
+
+def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
+    """Đọc audio thành PCM; thiếu track/ffmpeg chỉ làm tín hiệu unavailable."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None, "Thiếu numpy nên không thể đọc tín hiệu audio"
+
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(AUDIO_SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
+    result = subprocess.run(command, capture_output=True, check=False)
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        return None, detail or "Không đọc được audio bằng FFmpeg"
+    samples = np.frombuffer(result.stdout, dtype=np.int16)
+    if samples.size == 0:
+        return None, "Video không có audio track hoặc audio rỗng"
+    return samples.astype(np.float32), None
+
+
+def audio_transient(
+    samples: Any | None,
+    timestamp: float,
+) -> dict[str, Any]:
+    """Đo đỉnh năng lượng để tham khảo, không coi đó là tiếng headshot."""
+    if samples is None:
+        return {"available": False, "observed": False}
+
+    import numpy as np
+
+    center = int(timestamp * AUDIO_SAMPLE_RATE)
+    short_radius = int(0.12 * AUDIO_SAMPLE_RATE)
+    local_radius = int(1.0 * AUDIO_SAMPLE_RATE)
+    start = max(0, center - short_radius)
+    end = min(samples.size, center + short_radius)
+    local_start = max(0, center - local_radius)
+    local_end = min(samples.size, center + local_radius)
+    short = samples[start:end]
+    local = samples[local_start:local_end]
+    if short.size == 0 or local.size == 0:
+        return {"available": True, "observed": False, "reason": "Ngoài phạm vi audio"}
+
+    short_rms = float(np.sqrt(np.mean(short * short)))
+    local_rms = float(np.sqrt(np.mean(local * local)))
+    ratio = short_rms / max(local_rms, 1.0)
+    return {
+        "available": True,
+        "observed": False,
+        "short_rms": round(short_rms, 1),
+        "local_rms": round(local_rms, 1),
+        "peak_ratio": round(ratio, 3),
+        "method": (
+            "transient năng lượng proxy; không tính vào 2/3 vì chưa có "
+            "classifier tiếng headshot"
+        ),
+    }
+
+
+def read_neighbour_frames(
+    video_path: Path,
+    frame_index: int,
+) -> list[tuple[int, Any]]:
+    import cv2
+
+    capture = cv2.VideoCapture(str(video_path))
+    frames: list[tuple[int, Any]] = []
+    try:
+        for offset in OCR_NEIGHBOUR_FRAMES:
+            index = max(0, frame_index + offset)
+            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if ok:
+                frames.append((index, frame))
+    finally:
+        capture.release()
+    return frames
+
+
+def confirm_candidate(
+    video_path: Path,
+    candidate: dict[str, Any],
+    fps: float,
+    pytesseract: Any,
+    cv2: Any,
+    audio_samples: Any | None,
+    layout: str,
+) -> dict[str, Any]:
+    frames = read_neighbour_frames(video_path, candidate["frame"])
+    ocr_frames: list[dict[str, Any]] = []
+    damage_signals: list[dict[str, Any]] = []
+    knock_icons: list[dict[str, Any]] = []
+    for index, frame in frames:
+        labels, text = ocr_frame(frame, pytesseract, layout)
+        ocr_frames.append({"frame": index, "labels": labels, "text": text})
+        damage_signals.append(
+            {"frame": index, **red_damage_signal(frame, cv2, pytesseract)}
+        )
+        knock_icons.append({"frame": index, **knock_icon_signal(frame, cv2)})
+
+    ocr_observed = any(candidate["event"] in item["labels"] for item in ocr_frames)
+    damage_observed = any(item["observed"] for item in damage_signals)
+    max_damage_ratio = max(
+        (item["red_ratio_proxy"] for item in damage_signals),
+        default=0.0,
+    )
+    damage_values = sorted(
+        {value for item in damage_signals for value in item["damage_values"]}
+    )
+    knock_observed = any(item["observed"] for item in knock_icons)
+    damage_candidate = any(
+        item["candidate_observed"] or item["visual_hint"] for item in damage_signals
+    )
+    damage_visual_hint = any(item["visual_hint"] for item in damage_signals)
+    audio = audio_transient(audio_samples, candidate["timestamp"])
+    signals = {
+        "ocr": {
+            "observed": ocr_observed,
+            "frames": ocr_frames,
+            "required_frames": 3,
+        },
+        "damage_red": {
+            "observed": damage_observed,
+            "damage_values": damage_values,
+            "max_red_ratio_proxy": round(max_damage_ratio, 5),
+            "threshold": 100,
+            "frames": damage_signals,
+            "method": "OCR chữ số trên mask đỏ; màu đỏ đơn thuần không tính",
+        },
+        "knock_icon": {
+            "observed": knock_observed,
+            "frames": knock_icons,
+            "method": "heuristic cụm vàng + vùng trắng; cần đối chiếu frame, không xác nhận headshot/kill",
+        },
+        "audio": audio,
+    }
+    evidence = [
+        name
+        for name, signal in signals.items()
+        if name != "knock_icon" and signal.get("observed")
+    ]
+    if candidate["event"] == "Knock":
+        # Icon + OCR number can locate a downed phase, but cannot establish
+        # headshot or kill and must not be promoted by the old 2/3 rule.
+        evidence = ["knock_icon"] if knock_observed else []
+        status = "uncertain"
+    else:
+        status = "confirmed" if len(evidence) >= 2 else "uncertain"
+    return {
+        "event": candidate["event"],
+        "classification": "knock_candidate" if candidate["event"] == "Knock" else "kill_feed_candidate",
+        "status": status,
+        "observed_at_seconds": round(candidate["timestamp"], 3),
+        "frame": candidate["frame"],
+        "evidence": evidence,
+        "hints": [
+            hint
+            for hint, present in (
+                ("damage_red_candidate", damage_candidate and not damage_visual_hint),
+                ("damage_red_visual_hint", damage_visual_hint),
+            )
+            if present
+        ],
+        "signals": signals,
+    }
+
+
+def detect_events(
+    video_path: Path,
+    sample_fps: float = 5.0,
+    tesseract_cmd: str | None = None,
+    layout: str = "auto",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Phát hiện event OCR và gắn trạng thái 2/3 cùng bằng chứng tín hiệu."""
+    try:
+        import cv2
+        import pytesseract
+    except ImportError as exc:
+        raise RuntimeError(
+            "Thiếu dependency Python; hãy cài worker/requirements-detect.txt"
+        ) from exc
+
+    if tesseract_cmd:
+        pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+    audio_samples, audio_error = read_audio(video_path)
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        raise RuntimeError(f"Không mở được video: {video_path}")
+
+    fps = float(capture.get(cv2.CAP_PROP_FPS))
+    if fps <= 0:
+        capture.release()
+        raise RuntimeError("Không đọc được FPS của video")
+
+    frame_step = max(1, round(fps / sample_fps))
+    candidates: list[dict[str, Any]] = []
+    frame_index = 0
+    frames_read = 0
+    frame_width: int | None = None
+    frame_height: int | None = None
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            frames_read += 1
+            if frame_width is None:
+                frame_height, frame_width = frame.shape[:2]
+            if frame_index % frame_step == 0:
+                labels, text = ocr_frame(frame, pytesseract, layout)
+                for label in labels:
+                    candidates.append(
+                        {
+                            "event": label,
+                            "timestamp": frame_index / fps,
+                            "frame": frame_index,
+                            "text": text,
+                        }
+                    )
+                # Keep a separate knock candidate when the observed icon and
+                # red-number OCR overlap in one sampled frame. This does not
+                # turn a knock into a kill/headshot or count as 2/3 evidence.
+                knock_icon = knock_icon_signal(frame, cv2)
+                damage = red_damage_signal(frame, cv2, pytesseract)
+                if knock_icon["observed"] and (
+                    damage["candidate_observed"] or damage["visual_hint"]
+                ):
+                    candidates.append(
+                        {
+                            "event": "Knock",
+                            "timestamp": frame_index / fps,
+                            "frame": frame_index,
+                            "text": text,
+                        }
+                    )
+            frame_index += 1
+        if frames_read == 0:
+            raise RuntimeError("Không đọc được frame nào từ video")
+    finally:
+        capture.release()
+
+    events: list[dict[str, Any]] = []
+    last_seen: dict[str, float] = {}
+    for candidate in candidates:
+        previous_seen = last_seen.get(candidate["event"])
+        last_seen[candidate["event"]] = candidate["timestamp"]
+        if (
+            previous_seen is not None
+            and candidate["timestamp"] - previous_seen
+            < OCR_DEDUPLICATION_SECONDS
+        ):
+            continue
+        events.append(
+            confirm_candidate(
+                video_path,
+                candidate,
+                fps,
+                pytesseract,
+                cv2,
+                audio_samples,
+                layout,
+            )
+        )
+
+    return events, {
+        "audio_available": audio_samples is not None,
+        "audio_note": audio_error,
+        "frame_width": frame_width,
+        "frame_height": frame_height,
+        "orientation": (
+            "landscape"
+            if frame_width is not None
+            and frame_height is not None
+            and frame_width >= frame_height
+            else "portrait"
+        ),
+        "layout": layout,
+        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
+        "uncertain_events_kept": True,
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    if args.sample_fps <= 0:
+        print("--sample-fps phải lớn hơn 0", file=sys.stderr)
+        return 2
+    if not args.video.is_file():
+        print(f"Không tìm thấy video: {args.video}", file=sys.stderr)
+        return 2
+
+    try:
+        events, observability = detect_events(
+            args.video,
+            args.sample_fps,
+            args.tesseract_cmd,
+            args.layout,
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI cần đưa mọi lỗi ra stderr.
+        print(f"Lỗi detect: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        json.dumps(
+            {
+                "video": str(args.video),
+                "events": events,
+                "observability": observability,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
