@@ -25,6 +25,8 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 - `LoginRequest`, `RegisterRequest` và `UploadVodRequest` là Form Request: mỗi request tự khai báo `authorize()`, rules và thông báo tiếng Việt; controller nhận dữ liệu đã qua `validated()` và chỉ điều phối HTTP.
 - `ClipPolicy` giới hạn thao tác xem file theo `clip.user_id`; route không mở trực tiếp thư mục upload. Eloquent giữ quan hệ `User`–`Video`–`Clip` và cast thời gian/trạng thái cần thiết.
 - `ProcessVideo` vẫn là queue job duy nhất cho pipeline nhiều bước detect → cut, dùng Redis và cập nhật trạng thái/lỗi thật; chưa thêm service/repository/interface vì MVP chỉ có một luồng sử dụng.
+- `VideoProcessingService` đảm nhiệm nghiệp vụ nhiều bước detect → ghi JSON events → cut → đọc manifest → lưu Clip. Job chỉ giữ cấu hình queue, inject service vào `handle()` và đưa exception cho `failed()` cập nhật trạng thái `error`; không dùng repository/interface chỉ để thêm layer.
+- JSON detector/manifest hỏng hoặc clip bị thiếu/ra ngoài thư mục `clips` sẽ làm job lỗi rõ ràng, không âm thầm bỏ qua rồi gắn `no_events`.
 
 ## Case thủ công
 
