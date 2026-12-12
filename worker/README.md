@@ -4,6 +4,25 @@
 
 `cut.py` là worker WBS 1.2 nhận JSON events của detector, chấm điểm candidate và gọi FFmpeg để tạo clip xem lại. Hai script tách trách nhiệm: `detect.py` quan sát tín hiệu, còn `cut.py` không tự biến candidate `uncertain` thành sự kiện chắc chắn.
 
+## Preset WBS 1.3: Giật Giật
+
+`preset.py` nhận một clip đã cắt và tạo một file mới bằng FFmpeg: zoom trung tâm 1.15x, tương phản 1.15 (+15%) và caption Unicode màu vàng. Đây là hiệu ứng hình ảnh đơn giản, không đọc lại nhãn detector và không suy ra Headshot, 1v4 hoặc thắng round. Zoom crop trung tâm có thể che HUD ở mép; cần xem lại output trước khi dùng.
+
+Chạy bằng Docker (thư mục output phải mới để tránh ghi đè):
+
+```sh
+docker compose run --rm worker python worker/preset.py \
+  clips/cut-review-video2-perffix/clip-01-review-knock.mp4 \
+  --output-dir clips/preset-giat-giat-video2 \
+  --caption 'GÁNH TEAM' --no-music --no-sfx
+```
+
+Các tùy chọn `--no-zoom`, `--no-contrast`, `--no-caption`, `--no-music`, `--no-sfx` tắt từng phần; `--zoom`, `--contrast` và `--caption` cho phép điều chỉnh. Nhạc/SFX chỉ bật khi user cung cấp đường dẫn thật, ví dụ `--music /path/nhac.mp3 --sfx /path/headshot.wav`; không có asset trong repository và worker không tự tạo nhạc/SFX sản phẩm. Lệnh dùng danh sách đối số subprocess, không ghép shell, từ chối input/audio không tồn tại và thư mục output đã tồn tại; lỗi ghi stderr và mã thoát khác 0, thành công trả JSON stdout.
+
+Nếu input có audio, audio game được giữ khi không chọn asset ngoài; nếu chọn nhạc/SFX, chúng được trộn ở âm lượng thấp hơn để không che tiếng game. Input không có audio vẫn render video bình thường nhưng output không tự có audio. Caption dùng DejaVu Sans trong image Python 3.11/Tesseract/FFmpeg hiện tại và hỗ trợ Unicode tiếng Việt; font hoặc asset audio không hợp lệ sẽ báo lỗi rõ. WBS yêu cầu caption vàng, nhạc và SFX nhưng dữ liệu workspace hiện không có tài sản âm thanh được cấp quyền, nên các lần kiểm tra không asset chỉ xác minh hình ảnh/audio gốc; fixture sine tạm (nếu dùng) chỉ để kiểm tra wiring và không phải asset sản phẩm.
+
+Kiểm tra thủ công chính: clip có audio với caption tiếng Việt và output 1080x1920; clip không audio với `--no-caption --no-music --no-sfx` phải render không có stream audio; asset nhạc/SFX hợp lệ phải giữ audio game và thêm stream trộn; `--no-*` phải tắt đúng phần; đường dẫn sai, caption Unicode, output đã tồn tại và zoom crop che HUD phải được xem/kiểm tra riêng. Chưa có claim chung cho mọi tỷ lệ/bố cục hoặc chất lượng preset ngoài các clip đã xem.
+
 ## Nguồn rule và phạm vi
 
 Rule sản phẩm được đối chiếu từ `Tong-Hop-Gon-Gang-Final.xlsx` (sheet `Tong Hop Gon Gang`, dòng 4 và 8–12) và `Phan-Tich-10-Video-Hot-Rule-Chuan.xlsx` (sheet `Rule Detect Chuan`). Hai workbook là nguồn rule đầu vào, không phải bằng chứng detector đã đạt độ chính xác; các claim thực nghiệm trong đó cần chủ dự án kiểm chứng trên VOD thật.

@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Apply the small WBS 1.3 Giật Giật preset to one clip."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_ZOOM = 1.15
+DEFAULT_CONTRAST = 1.15
+DEFAULT_CAPTION = "GIẬT GIẬT"
+FONT_FILE = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Áp dụng preset Giật Giật (zoom, tương phản, caption, audio)."
+    )
+    parser.add_argument("input", type=Path, help="Clip MP4/MOV đầu vào")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Thư mục output mới; mặc định là clips/preset-giat-giat-<UTC>",
+    )
+    parser.add_argument("--zoom", type=float, default=DEFAULT_ZOOM)
+    parser.add_argument("--no-zoom", action="store_true", help="Tắt zoom")
+    parser.add_argument("--contrast", type=float, default=DEFAULT_CONTRAST)
+    parser.add_argument("--no-contrast", action="store_true", help="Tắt tương phản")
+    parser.add_argument("--caption", default=DEFAULT_CAPTION, help="Caption Unicode vàng")
+    parser.add_argument("--no-caption", action="store_true", help="Tắt caption")
+    parser.add_argument("--music", type=Path, default=None, help="File nhạc do user cung cấp")
+    parser.add_argument("--no-music", action="store_true", help="Tắt nhạc")
+    parser.add_argument("--sfx", type=Path, default=None, help="File SFX do user cung cấp")
+    parser.add_argument("--no-sfx", action="store_true", help="Tắt SFX")
+    return parser.parse_args()
+
+
+def run_tool(args: list[str], label: str) -> subprocess.CompletedProcess[bytes]:
+    result = subprocess.run(args, capture_output=True, check=False)
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"{label} thất bại: {detail or 'mã thoát khác 0'}")
+    return result
+
+
+def probe(input_path: Path) -> dict[str, Any]:
+    result = run_tool(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=index,codec_type,width,height",
+            "-of",
+            "json",
+            str(input_path),
+        ],
+        "FFprobe đọc metadata",
+    )
+    try:
+        metadata = json.loads(result.stdout.decode())
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("FFprobe trả metadata không hợp lệ") from exc
+    streams = metadata.get("streams", [])
+    return {
+        "duration": float(metadata.get("format", {}).get("duration", 0.0)),
+        "has_audio": any(stream.get("codec_type") == "audio" for stream in streams),
+        "streams": streams,
+    }
+
+
+def escape_drawtext(value: str) -> str:
+    """Escape text for the FFmpeg drawtext filter without invoking a shell."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    )
+
+
+def output_dir_for(input_path: Path, requested: Path | None) -> Path:
+    if requested is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        requested = Path("clips") / f"preset-giat-giat-{input_path.stem}-{stamp}"
+    requested.mkdir(parents=True, exist_ok=False)
+    return requested
+
+
+def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[float, float]:
+    if not args.input.is_file():
+        raise ValueError(f"Không tìm thấy input: {args.input}")
+    if args.zoom <= 0:
+        raise ValueError("--zoom phải lớn hơn 0")
+    if args.contrast <= 0:
+        raise ValueError("--contrast phải lớn hơn 0")
+    if args.music and args.no_music:
+        raise ValueError("Không dùng đồng thời --music và --no-music")
+    if args.sfx and args.no_sfx:
+        raise ValueError("Không dùng đồng thời --sfx và --no-sfx")
+    if args.music and not args.music.is_file():
+        raise ValueError(f"Không tìm thấy file nhạc: {args.music}")
+    if args.sfx and not args.sfx.is_file():
+        raise ValueError(f"Không tìm thấy file SFX: {args.sfx}")
+    if metadata["duration"] <= 0:
+        raise ValueError("Input có duration không hợp lệ")
+    if args.no_caption and args.caption != DEFAULT_CAPTION:
+        raise ValueError("Không dùng --caption cùng --no-caption")
+    return (
+        1.0 if args.no_zoom else args.zoom,
+        1.0 if args.no_contrast else args.contrast,
+    )
+
+
+def build_video_filter(zoom: float, contrast: float, caption: str | None) -> str:
+    filters: list[str] = []
+    if zoom != 1.0:
+        # Crop back to the input aspect after scaling; this keeps the central
+        # HUD visible as far as possible but can hide edge HUD elements.
+        filters.extend(
+            [
+                f"scale=ceil(iw*{zoom}/2)*2:ceil(ih*{zoom}/2)*2",
+                f"crop=iw/{zoom}:ih/{zoom}",
+            ]
+        )
+    if contrast != 1.0:
+        filters.append(f"eq=contrast={contrast}:brightness=0")
+    if caption is not None:
+        if not Path(FONT_FILE).is_file():
+            raise RuntimeError(f"Không tìm thấy font Unicode trong image: {FONT_FILE}")
+        text = escape_drawtext(caption)
+        filters.append(
+            "drawtext="
+            f"fontfile={FONT_FILE}:text='{text}':fontcolor=yellow:"
+            "fontsize=h/16:x=(w-text_w)/2:y=h*0.08:"
+            "box=1:boxcolor=black@0.45:boxborderw=12"
+        )
+    return ",".join(filters) or "null"
+
+
+def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoom: float, contrast: float) -> None:
+    music = None if args.no_music else args.music
+    sfx = None if args.no_sfx else args.sfx
+    external = [path for path in (music, sfx) if path is not None]
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(args.input)]
+    for path in external:
+        command.extend(["-i", str(path)])
+    caption = None if args.no_caption else args.caption
+    video_filter = build_video_filter(zoom, contrast, caption)
+    command.extend(["-filter:v", video_filter, "-map", "0:v:0"])
+
+    if not external:
+        if metadata["has_audio"]:
+            command.extend(["-map", "0:a:0?", "-c:a", "aac"])
+        else:
+            command.extend(["-an"])
+    else:
+        # Keep the original game audio when present, then add user assets at
+        # conservative levels. No synthetic music/SFX is created by default.
+        audio_filters: list[str] = []
+        for index, path in enumerate(external, start=1):
+            volume = "0.22" if path == music else "0.45"
+            audio_filters.append(f"[{index}:a]volume={volume}[ext{index}]")
+        mix_inputs = []
+        if metadata["has_audio"]:
+            mix_inputs.append("[0:a:0]")
+        mix_inputs.extend(f"[ext{index}]" for index in range(1, len(external) + 1))
+        filter_complex = ";".join(audio_filters)
+        filter_complex += (";" if filter_complex else "") + "".join(mix_inputs)
+        filter_complex += f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2[aout]"
+        command.extend(["-filter_complex", filter_complex, "-map", "[aout]", "-c:a", "aac"])
+
+    command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(metadata["duration"]), str(output)])
+    run_tool(command, f"FFmpeg preset {output.name}")
+
+
+def process(args: argparse.Namespace) -> dict[str, Any]:
+    metadata = probe(args.input)
+    zoom, contrast = validate_args(args, metadata)
+    output_dir = output_dir_for(args.input, args.output_dir)
+    output = output_dir / f"{args.input.stem}-giat-giat.mp4"
+    render(args, output, metadata, zoom, contrast)
+    return {
+        "input": str(args.input),
+        "output": str(output),
+        "preset": "giat-giat",
+        "options": {
+            "zoom": zoom,
+            "contrast": contrast,
+            "caption": None if args.no_caption else args.caption,
+            "music": None if args.no_music else (str(args.music) if args.music else None),
+            "sfx": None if args.no_sfx else (str(args.sfx) if args.sfx else None),
+        },
+        "input_has_audio": metadata["has_audio"],
+        "limitations": [
+            "Zoom crop trung tâm có thể che HUD ở mép; cần xem lại clip thực tế.",
+            "Nhạc/SFX chỉ được trộn khi user cung cấp file và tự chịu trách nhiệm quyền sử dụng.",
+            "Preset không suy ra nhãn Headshot, 1v4 hoặc thắng round.",
+        ],
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        result = process(args)
+    except Exception as exc:  # noqa: BLE001 - CLI phải báo lỗi ở stderr.
+        print(f"Lỗi preset: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
