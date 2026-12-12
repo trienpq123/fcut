@@ -47,6 +47,11 @@ def parse_args() -> argparse.Namespace:
         default="blur",
         help="Bố cục dọc: nền mờ giữ toàn khung hoặc crop trung tâm",
     )
+    parser.add_argument(
+        "--remove-pad-16x9",
+        action="store_true",
+        help="Cắt viền pad dọc để lấy vùng 16:9 trung tâm (chỉ bật khi đã xác nhận input là clip cut.py ngang)",
+    )
     parser.add_argument("--music", type=Path, default=None, help="File nhạc do user cung cấp")
     parser.add_argument("--no-music", action="store_true", help="Tắt nhạc")
     parser.add_argument("--sfx", type=Path, default=None, help="File SFX do user cung cấp")
@@ -138,8 +143,12 @@ def build_video_filter(
     caption_file: Path | None,
     caption_position: str,
     layout: str,
+    remove_pad_16x9: bool,
 ) -> str:
     """Build a vertical graph that keeps the full source in a blurred layout."""
+    source = "[0:v]"
+    if remove_pad_16x9:
+        source += "crop=iw:floor(iw*9/16/2)*2:0:(ih-oh)/2,"
     if layout == "blur":
         background = (
             "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -193,7 +202,7 @@ def build_video_filter(
     if tail == "[vbase]":
         tail += "null"
     tail += "[vout]"
-    graph_parts = ["[0:v]split=2[bg][fg]"] if layout == "blur" else ["[0:v]null[fg]"]
+    graph_parts = [source + "split=2[bg][fg]"] if layout == "blur" else [source + "null[fg]"]
     if background:
         graph_parts.append(background)
     if foreground:
@@ -218,7 +227,12 @@ def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoo
             caption_file = Path(temp_dir) / "caption.txt"
             caption_file.write_text(args.caption, encoding="utf-8")
         video_filter = build_video_filter(
-            zoom, contrast, caption_file, args.caption_position, args.layout
+            zoom,
+            contrast,
+            caption_file,
+            args.caption_position,
+            args.layout,
+            args.remove_pad_16x9,
         )
         command.extend(["-filter_complex", video_filter, "-map", "[vout]"])
 
@@ -280,6 +294,7 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
             "caption": None if args.no_caption else args.caption,
             "caption_position": args.caption_position,
             "layout": args.layout,
+            "remove_pad_16x9": args.remove_pad_16x9,
             "music": None if args.no_music else (str(args.music) if args.music else None),
             "sfx": None if args.no_sfx else (str(args.sfx) if args.sfx else None),
             "sfx_at": None if args.no_sfx or args.sfx is None else args.sfx_at,
