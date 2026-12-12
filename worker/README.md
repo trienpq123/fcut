@@ -2,6 +2,8 @@
 
 `detect.py` là detector MVP cho Free Fire. Script đọc video theo mẫu frame, OCR kill feed ở các vùng tương đối (góc phải phía trên, vùng giữa-phía trên và vùng giữa-phía dưới cho layout 16:9), dò thêm damage đỏ, biểu tượng gục và transient âm thanh, rồi chỉ xác nhận kill-feed event khi ít nhất 2/3 tín hiệu cùng thời gian. Script không suy ra 1v4, thắng round hay cắt/render video.
 
+`cut.py` là worker WBS 1.2 nhận JSON events của detector, chấm điểm candidate và gọi FFmpeg để tạo clip xem lại. Hai script tách trách nhiệm: `detect.py` quan sát tín hiệu, còn `cut.py` không tự biến candidate `uncertain` thành sự kiện chắc chắn.
+
 ## Nguồn rule và phạm vi
 
 Rule sản phẩm được đối chiếu từ `Tong-Hop-Gon-Gang-Final.xlsx` (sheet `Tong Hop Gon Gang`, dòng 4 và 8–12) và `Phan-Tich-10-Video-Hot-Rule-Chuan.xlsx` (sheet `Rule Detect Chuan`). Hai workbook là nguồn rule đầu vào, không phải bằng chứng detector đã đạt độ chính xác; các claim thực nghiệm trong đó cần chủ dự án kiểm chứng trên VOD thật.
@@ -22,7 +24,7 @@ Workbook yêu cầu kill-feed, damage đỏ và tiếng headshot là ba tín hi�
 
 Heuristic icon dùng tỷ lệ khung hình và tỷ lệ diện tích/kích thước thành phần trong ROI, cụm màu vàng có vùng trắng lân cận và không dùng ngưỡng pixel gốc cố định. ROI mặc định là x 25–75%, y 5–30%; giả định này phù hợp với frame video2 đã xem, chưa chứng minh cho mọi HUD/dọc/facecam. Đây chưa phải classifier icon đã gán nhãn, có thể nhầm HUD/hiệu ứng; nếu layout hoặc biểu tượng khác, kết quả phải được xem là chưa quan sát được/chưa chắc chắn.
 
-Mỗi frame mẫu hiện chạy OCR cho các crop layout và thêm một lần OCR chữ số trên mask đỏ; ở `--sample-fps 5`, một frame có thể cần nhiều lệnh Tesseract nên VOD dài sẽ tốn CPU/thời gian và chưa có cache/batching. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
+Detector quét hình học cụm icon và hint đỏ trước bằng OpenCV; chỉ frame ứng viên mới chạy OCR layout và OCR chữ số trên mask đỏ. OCR layout gộp các ROI tương đối thành một ảnh và giới hạn kích thước ảnh theo tỷ lệ để giảm chi phí, nhưng hint chỉ là bộ lọc candidate chứ không phải bằng chứng. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
 
 ## Chạy bằng Docker Compose (khuyến nghị)
 
@@ -57,6 +59,36 @@ Compose mount `./worker` vào `/opt/fcut/worker` và `./uploads` vào `/opt/fcut
 - Image dùng Python 3.11 (theo `Dockerfile.worker`).
 - Python packages: `opencv-python-headless`, `pytesseract`, `numpy` trong `requirements-detect.txt`.
 - Công cụ hệ thống trong image: Tesseract OCR và FFmpeg. Detector dùng FFmpeg để đọc PCM audio; nếu không có audio, phần OCR/damage vẫn có thể chạy nhưng audio proxy không được tính là tín hiệu.
+
+## Chấm điểm và cắt WBS 1.2
+
+`cut.py` yêu cầu file JSON stdout của `detect.py`, không tự suy đoán thêm 1v4, thắng round hoặc headshot. WBS 1.2 chỉ nêu `Triple: 30` và `Headshot: 15`, nên chỉ đúng hai nhãn này ở `status: "confirmed"` mới có score số; `uncertain`, `Head Reaper`, `Double`, `Quadra`, `Knock` và nhãn khác có `score: null`, `review_required: true`. Điểm là ưu tiên xem clip, không phải xác suất hay độ chính xác; group chỉ lấy max các score hợp lệ và trả `null` nếu không có score.
+
+Mỗi mốc cắt mặc định từ 3 giây trước đến 2 giây sau, kẹp vào biên duration; các mốc có khoảng cách timestamp dưới 3 giây được gộp, còn mốc cách từ 3 giây trở lên tạo clip riêng dù cửa sổ 3s trước/2s sau có thể chồng lấn. FFmpeg scale giữ tỷ lệ rồi pad thành `1080x1920`, giữ toàn khung hình thay vì crop cứng để tránh che kill feed; vì vậy có thể xuất hiện viền đen và chưa bảo đảm khung dọc đã có bố cục đẹp. Mỗi output nằm trong thư mục mới, có `manifest.json` ghi mốc, điểm, evidence, status và `review_required`; worker từ chối thư mục đã tồn tại để không ghi đè clip cũ.
+
+Nếu JSON detector có trường `video`, `cut.py` so sánh đường dẫn đã resolve (kể cả symlink/đường dẫn tương đương) với input trước khi tạo output; mismatch báo lỗi rõ và không cắt. JSON không có trường này vẫn được chấp nhận để tương thích các file events thủ công.
+
+Ví dụ Docker (chạy detector trước, lưu JSON tạm ngoài Git):
+
+```sh
+mkdir -p /tmp/fcut-events /tmp/fcut-cut-results
+docker compose run --rm -v /tmp/fcut-events:/tmp/events worker \
+  python worker/detect.py uploads/video1.mp4 > /tmp/fcut-events/video1.json
+docker compose run --rm -v /tmp/fcut-events:/tmp/events worker \
+  python worker/cut.py uploads/video1.mp4 \
+  --events-json /tmp/events/video1.json \
+  --output-dir clips/cut-review-video1
+```
+
+Lệnh tương tự dùng `video2.mp4`; output nên dùng thư mục tên khác. JSON kết quả in trên stdout, lỗi in stderr và mã thoát 1; JSON detector sai/thiếu file hoặc FFmpeg thất bại không bị che giấu. Không stage `uploads/`, `/tmp` hay clip runtime vào Git.
+
+### Kết quả chạy thực WBS 1.2 bằng Docker
+
+Đã chạy detector rồi `cut.py` trên hai VOD được giao; đây là kết quả kiểm tra thực, không phải test suite và không phải claim tổng quát:
+
+- `video1.mp4` (duration đọc được 67,5s): 4 clip trong `clips/cut-review-video1-mergefix/`, các khoảng 21.2–27.2s, 35.2–40.4s, 52.0–57.0s và 62.4–67.5s. Các clip đều `1080x1920`; ba nhóm đầu có score `null`, nhóm cuối có score `15` từ Headshot `confirmed` theo heuristic OCR+damage nhưng vẫn `review_required` vì cùng nhóm có Knock uncertain.
+- `video2.mp4` (duration đọc được 58,7s): sau khi áp dụng rule khoảng cách timestamp, output mới có 5 clip trong `clips/cut-review-video2-mergefix/`: 4.2–12.0s (gộp 7.2/10.0 vì cách 2.8s), 12.0–17.0s (mốc 15.0 riêng), 35.8–40.8s, 41.6–46.6s và 53.0–58.7s (gộp 56.0/57.0). Các clip đều `1080x1920`, score đều `null`; clip đầu giữ pha 7–8s, nhưng candidate vẫn `uncertain`.
+- `manifest.json` trong mỗi thư mục giữ mốc, score (hoặc `null`), evidence và `review_required`; clip runtime không thuộc Git. Scale + pad tạo viền đen trên nguồn ngang 16:9 để giữ toàn khung hình, chưa phải crop dọc an toàn.
 
 ## Chạy local (tùy chọn)
 
@@ -117,6 +149,20 @@ Trước heuristic knock, detector trả duy nhất candidate `Head Reaper` tạ
 
 Đối chiếu frame thật cho thấy 7.0–8.0s có số đỏ và biểu tượng người gục trắng/vàng ở giữa-phía trên; các mốc 10.0s, 15.0s, 38.8s, 44.6s và 56.0s cũng hiện icon/đỏ tương tự, nhưng không thể từ đó xác định headshot, kill hoặc phe. Một mốc từng bị heuristic cũ kéo ra là khoảng 29.6s không có icon trong frame xem lại; bộ lọc vị trí tương đối hiện không còn trả mốc này, nhưng các Knock còn lại vẫn phải xem là chưa chắc chắn.
 
+### Rà toàn bộ hai VOD và giới hạn bỏ sót
+
+Trong lần rà được ủy quyền, frame 1 giây và các frame lân cận được đối chiếu với event JSON (đây là kiểm tra thủ công, không phải test suite). Với `video1.mp4`, frame khoảng 3.0–3.2s có icon gục trung tâm và dòng kill feed đọc được bằng mắt là `knocked down`; frame khoảng 14.3–15.0s có icon gục và số đỏ. Các pha này không có trong danh sách detector cũ (OCR không nhận ổn định dòng chữ và icon chỉ xuất hiện ngắn), nên phải ghi là pha knock quan sát được nhưng detector bỏ sót, không đổi thành Headshot/Kill. Các mốc 24.2/25.2, 38.2/38.4, 55.0 và 65.4/66.0 có candidate tương ứng; những mốc đó vẫn cần xem frame vì phần lớn là uncertain.
+
+Với `video2.mp4`, rà các khoảng 0–58.7s và xem kỹ 7–8s, 10s, 15s, 38–39s, 44–45s, 56–57s: icon gục/số đỏ quan sát được trùng các Knock candidate hiện có, còn Head Reaper 57.0 vẫn chỉ là OCR uncertain. Không có bằng chứng đủ để khẳng định Headshot, kill, phe hoặc audio ở các mốc này; cũng không dùng ảnh 1 giây để tuyên bố không còn pha ngắn nào khác. Cắt thiếu đầu/cuối và gộp clip là vấn đề khác với detector bỏ sót: khi rà cut, cần đối chiếu từng `start_seconds`/`end_seconds` trong manifest với VOD.
+
+Detector hiện chỉ thêm pattern OCR `Knock`/`knocked down` dưới dạng candidate uncertain và giữ rule icon + hint damage; pattern OCR không phải xác nhận kill. Do chưa có classifier icon/âm thanh và OCR dòng kill feed phụ thuộc bố cục, hai pha video1 nêu trên vẫn có thể bị bỏ sót ở sample-fps thấp; tăng `--sample-fps` chỉ là cách khảo sát tốn CPU hơn, không phải bảo đảm tổng quát. Không claim detector đã bao phủ toàn bộ pha của hai VOD hay các VOD khác.
+
+Đối chiếu frame video1 cho thấy icon trắng trên nền cam lớn ở khoảng 2.4–3.1s và 14.4s, khác màu vàng của một số frame video2. Heuristic vàng hiện tại không bắt ổn định hai frame này; thử mở rộng theo silhouette trắng/cam tạo candidate nhầm ở các frame âm tính khoảng 6.3s và 9.9s (HUD/hiệu ứng), nên không đưa nhánh màu cam đó vào detector khi chưa có đặc trưng phân biệt đáng tin. Candidate-first chỉ giảm số lần OCR, không giải quyết việc nhận dạng icon trắng và không được dùng để tuyên bố đã đủ pha.
+
+Lượt rerun full trước tối ưu cho video1 bằng Docker đã chạy hơn 34 phút do mỗi frame gọi nhiều lần Tesseract; stdout chưa tạo JSON hợp lệ nên không dùng lượt dở dang làm bằng chứng. Detector hiện gộp ba ROI vào một ảnh OCR và giới hạn chiều rộng ảnh OCR (vẫn giữ các ROI tương đối và OCR số đỏ riêng); clip kiểm tra 0–18s chạy sample-fps 5 trong 26,7s, còn full video1/video2 lần lượt 107,3s/70,2s. Các thư mục `clips/cut-review-*-perffix/` là output mới của lượt đã hoàn tất; thời gian này là đo thực tế trên môi trường Docker hiện tại, không phải cam kết cho mọi máy.
+
+Kết quả JSON/cut sau tối ưu vẫn không chứng minh bao phủ toàn bộ: video1 trả Knock 25.2, 38.2, 65.4 và Headshot OCR uncertain 38.6, 55.2, 57.6, 65.4; pha knock quan sát bằng mắt khoảng 3.0–3.2s và 14.3–15.0s vẫn bị bỏ sót. Video2 trả Knock 7.2, 10.0, 15.0, 38.8, 44.6, 56.0 và Head Reaper OCR uncertain 57.4; các mốc 7–8s được giữ trong clip `clips/cut-review-video2-perffix/clip-01-review-knock.mp4`. Tất cả score là `null`/`review_required`, không suy ra Headshot/Kill/audio/1v4.
+
 ## Case kiểm tra thủ công (chủ dự án chạy)
 
 1. VOD có tiếng và có Headshot: chạy Docker, kiểm tra mỗi event có `signals.ocr.frames` gồm ba frame; không coi audio transient hoặc màu đỏ đơn thuần là bằng chứng, chỉ xem `confirmed` là vượt ngưỡng heuristic và đối chiếu frame trước khi dùng.
@@ -128,5 +174,7 @@ Trước heuristic knock, detector trả duy nhất candidate `Head Reaper` tạ
 7. Đọc bằng chứng: dùng `observed_at_seconds`/`frame` để tìm frame tương ứng, xem `signals.ocr.frames`, `signals.damage_red.frames`, `red_ratio_proxy`, `peak_ratio`, `audio_available`; không coi claim trong workbook là kết quả chạy thật. Ba frame OCR là ba frame được đọc quanh candidate; ba lần OCR không đọc được chữ không đồng nghĩa có ba frame nhìn thấy chữ, và không tự kích hoạt Cắt Tay.
 8. Pha có biểu tượng gục + số đỏ: mong đợi có thể xuất hiện `event: "Knock"`, `classification: "knock_candidate"`, `status: "uncertain"`; kiểm tra `signals.knock_icon.frames`, `signals.damage_red.visual_hint_components` và `hints`, không đổi candidate này thành Headshot/Kill nếu thiếu kill feed hoặc tín hiệu đã xác minh khác. `damage_red_visual_hint` chỉ là cụm màu/hình dạng để không bỏ sót pha, không phải damage OCR và không được coi là bằng chứng chắc chắn. Nếu không thấy đủ icon và OCR số, không tạo kết quả giả.
 9. Video2 576p: dùng frame quanh 7–8s để kiểm tra icon và số đỏ ở tỷ lệ ROI, sau đó chủ dự án tự chạy detector; mong đợi candidate (nếu có) vẫn `uncertain`, không dùng kết quả đó để khẳng định Headshot/Kill. Dùng bản sao cùng nội dung đã resize 1080p và một bản dọc để kiểm tra rằng JSON chỉ thay đổi theo bằng chứng quan sát được, không vì ngưỡng pixel gốc; nếu icon bị crop/đổi vị trí thì ghi `chưa quan sát được` và không coi là lỗi đã giải quyết.
+10. WBS 1.2: lấy JSON detector, chạy `cut.py` với `--output-dir` mới; kiểm tra `manifest.json`, thời lượng clip không vượt duration nguồn, khoảng mặc định 3s trước/2s sau và chỉ các mốc cách dưới 3s mới thành một clip. Kiểm tra clip `review` vẫn giữ status/evidence uncertain, độ phân giải 1080×1920 và kill feed không bị crop; không coi điểm là xác suất.
+11. JSON detector có `video` khác input: mong đợi stderr báo `events JSON thuộc video khác`, mã thoát khác 0 và không tạo thư mục output; đường dẫn tương đương sau resolve/symlink vẫn được chấp nhận. Kiểm tra `Quadra`, `Head Reaper`, `Double`, `Knock` hoặc event uncertain có `score: null`; group chỉ có các event này cũng có score `null`.
 
 Chưa kiểm chứng detector trên 3 VOD và chưa có claim tổng quát cho VOD khác; audio transient và red pixel ratio chỉ là proxy, OCR số đỏ có thể nhầm HUD/số khác, icon/visual hint heuristic chưa phải classifier và chưa hỗ trợ đầy đủ rule 2/3 hoặc cặp damage+audio thiếu OCR. Mỗi frame mẫu vẫn chạy nhiều OCR nên VOD dài tốn thời gian/CPU; lần chạy video2 này khoảng 1:57 theo log chủ dự án, chưa có benchmark hay cache. Chủ dự án cần xác nhận các frame thật; không có fallback Cắt Tay trong worker hiện tại vì chưa có UI cho chức năng đó.

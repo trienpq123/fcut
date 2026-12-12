@@ -15,6 +15,12 @@ from typing import Any
 EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
     ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
+    # Some landscape HUDs expose the downed phase as kill-feed text rather
+    # than the centered icon.  Keep this as a knock candidate only; it must
+    # never promote a kill/headshot or receive a score by itself.
+    # OCR may insert a few glyphs in the weapon/marker text (for example
+    # ``knockgittown``); keep this permissive but require both anchors.
+    ("Knock", re.compile(r"\bKNOCK\w{0,8}DOWN\b")),
     ("Double", re.compile(r"\bDOUBLE\b")),
     ("Triple", re.compile(r"\bTRIPLE\b")),
     ("Quadra", re.compile(r"\bQUADRA\b")),
@@ -80,11 +86,37 @@ def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
 
 
 def ocr_frame(frame: Any, pytesseract: Any, layout: str) -> tuple[list[str], str]:
-    texts: list[str] = []
-    for crop in crop_regions(frame, layout):
-        raw_text = pytesseract.image_to_string(crop, config="--psm 6")
-        texts.append(normalise_ocr_text(raw_text))
-    combined_text = " | ".join(text for text in texts if text)
+    # One Tesseract invocation per frame is materially cheaper than spawning
+    # one process for each ROI.  Padding and stacking retain all configured
+    # relative regions while keeping their text searchable together.
+    import cv2
+
+    crops = crop_regions(frame, layout)
+    target_width = max((crop.shape[1] for crop in crops), default=0)
+    stacked: list[Any] = []
+    for crop in crops:
+        if crop.shape[1] < target_width:
+            crop = cv2.copyMakeBorder(
+                crop,
+                0,
+                0,
+                0,
+                target_width - crop.shape[1],
+                cv2.BORDER_CONSTANT,
+                value=(0, 0, 0),
+            )
+        stacked.append(crop)
+    canvas = cv2.vconcat(stacked) if stacked else frame
+    if canvas.shape[1] > 640:
+        scale = 640 / canvas.shape[1]
+        canvas = cv2.resize(
+            canvas,
+            (640, max(1, round(canvas.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    combined_text = normalise_ocr_text(
+        pytesseract.image_to_string(canvas, config="--psm 6")
+    )
     return find_events(combined_text), combined_text
 
 
@@ -155,6 +187,13 @@ def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
     red_ratio = float(red_mask.mean())
     masked = (red_mask.astype("uint8") * 255)
     enlarged = cv2.resize(masked, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    if enlarged.shape[1] > 960:
+        scale = 960 / enlarged.shape[1]
+        enlarged = cv2.resize(
+            enlarged,
+            (960, max(1, round(enlarged.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
     text = normalise_ocr_text(
         pytesseract.image_to_string(
             enlarged,
@@ -458,6 +497,14 @@ def detect_events(
             if frame_width is None:
                 frame_height, frame_width = frame.shape[:2]
             if frame_index % frame_step == 0:
+                # Cheap geometry/color screening first; Tesseract and OCR
+                # damage are reserved for frames that can plausibly contain
+                # an event.  These hints never become evidence by themselves.
+                knock_hint = knock_icon_signal(frame, cv2)
+                red_hint = red_damage_visual_hint(frame, cv2)
+                if not (knock_hint["observed"] or red_hint["observed"]):
+                    frame_index += 1
+                    continue
                 labels, text = ocr_frame(frame, pytesseract, layout)
                 for label in labels:
                     candidates.append(
@@ -468,9 +515,9 @@ def detect_events(
                             "text": text,
                         }
                     )
-                # Keep a separate knock candidate when the observed icon and
-                # red-number OCR overlap in one sampled frame. This does not
-                # turn a knock into a kill/headshot or count as 2/3 evidence.
+                # Keep a separate knock candidate when icon and an independent
+                # red-number/shape hint overlap. Both remain uncertain and
+                # never count as kill/2-of-3.
                 knock_icon = knock_icon_signal(frame, cv2)
                 damage = red_damage_signal(frame, cv2, pytesseract)
                 if knock_icon["observed"] and (
