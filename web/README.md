@@ -20,10 +20,16 @@ Mặc định web ở `http://localhost:8000`. Nếu cổng đã dùng, chọn c
 
 Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no_events` nếu detector không quan sát được event, hoặc `error` kèm thông báo. Worker ghi JSON runtime trong vùng private, gọi detector rồi cut theo manifest; clip tạo ra được ghi ownership của user và hiển thị dashboard. Candidate vẫn cần review frame: UI không biến uncertain thành kill/headshot chắc chắn.
 
+### Vì sao dùng các cơ chế Laravel này
+
+- `LoginRequest`, `RegisterRequest` và `UploadVodRequest` là Form Request: mỗi request tự khai báo `authorize()`, rules và thông báo tiếng Việt; controller nhận dữ liệu đã qua `validated()` và chỉ điều phối HTTP.
+- `ClipPolicy` giới hạn thao tác xem file theo `clip.user_id`; route không mở trực tiếp thư mục upload. Eloquent giữ quan hệ `User`–`Video`–`Clip` và cast thời gian/trạng thái cần thiết.
+- `ProcessVideo` vẫn là queue job duy nhất cho pipeline nhiều bước detect → cut, dùng Redis và cập nhật trạng thái/lỗi thật; chưa thêm service/repository/interface vì MVP chỉ có một luồng sử dụng.
+
 ## Case thủ công
 
 1. Đăng ký tài khoản mới, đăng nhập, upload MP4 hợp lệ; xác nhận redirect nhanh, thấy `Đang chờ`/`Đang xử lý`, sau đó `Hoàn thành` và link clip mở được.
-2. Upload MOV hợp lệ; đăng nhập tài khoản khác rồi thử URL clip cũ: phải trả 404.
+2. Upload MOV hợp lệ; đăng nhập tài khoản khác rồi thử URL clip cũ: policy phải từ chối (HTTP 403), không trả nội dung clip.
 3. Chọn `.txt`, MP3 hoặc file vượt 2GB: bị từ chối rõ ràng, không tạo Video.
 4. Dùng VOD không có pha quan sát được: trạng thái `Không có pha`, không tạo clip giả; worker lỗi thì trạng thái `Lỗi` có thông báo.
 5. Với video1/video2, đối chiếu frame quanh video1 khoảng 2,4s và 14,4s, video2 khoảng 7–8s. Đây là các mốc cần review; riêng kết quả detector đã quan sát video2 khoảng 7,2s ở trạng thái `uncertain`, không được gọi là bỏ sót chắc chắn. Cảnh báo không phải bằng chứng Headshot, Quadra, 1v4 hay điểm số.

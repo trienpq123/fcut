@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Jobs\ProcessVideo;
+use App\Http\Requests\UploadVodRequest;
 use App\Models\Clip;
 use App\Models\Video;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 
 final class DashboardController extends Controller
@@ -21,14 +23,9 @@ final class DashboardController extends Controller
         return view('dashboard', compact('videos'));
     }
 
-    public function upload(Request $request): RedirectResponse
+    public function upload(UploadVodRequest $request): RedirectResponse
     {
-        $data = $request->validate([
-            'vod' => ['required', 'file', 'mimes:mp4,mov', 'max:2097152'],
-        ], [
-            'vod.mimes' => 'Chỉ nhận video MP4 hoặc MOV.',
-            'vod.max' => 'Video tối đa 2GB.',
-        ]);
+        $data = $request->validated();
 
         $file = $data['vod'];
         $directory = 'uploads/'.$request->user()->id;
@@ -46,7 +43,7 @@ final class DashboardController extends Controller
 
     public function download(Request $request, Clip $clip): Response
     {
-        abort_unless($clip->user_id === $request->user()->id, 404);
+        Gate::authorize('view', $clip);
         $path = realpath(base_path($clip->path));
         $clipRoot = realpath(base_path('clips'));
         abort_unless($path !== false && $clipRoot !== false && str_starts_with($path, $clipRoot.DIRECTORY_SEPARATOR), 404);
