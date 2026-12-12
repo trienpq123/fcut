@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_ZOOM = 1.15
+DEFAULT_ZOOM = 1.0
 DEFAULT_CONTRAST = 1.15
-DEFAULT_CAPTION = "GIẬT GIẬT"
 FONT_FILE = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
@@ -34,8 +33,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-zoom", action="store_true", help="Tắt zoom")
     parser.add_argument("--contrast", type=float, default=DEFAULT_CONTRAST)
     parser.add_argument("--no-contrast", action="store_true", help="Tắt tương phản")
-    parser.add_argument("--caption", default=DEFAULT_CAPTION, help="Caption Unicode vàng")
+    parser.add_argument("--caption", default=None, help="Caption Unicode vàng (mặc định tắt)")
     parser.add_argument("--no-caption", action="store_true", help="Tắt caption")
+    parser.add_argument(
+        "--caption-position",
+        choices=("top", "center", "bottom"),
+        default="top",
+        help="Vị trí caption khi bật (mặc định: top)",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=("blur", "crop"),
+        default="blur",
+        help="Bố cục dọc: nền mờ giữ toàn khung hoặc crop trung tâm",
+    )
     parser.add_argument("--music", type=Path, default=None, help="File nhạc do user cung cấp")
     parser.add_argument("--no-music", action="store_true", help="Tắt nhạc")
     parser.add_argument("--sfx", type=Path, default=None, help="File SFX do user cung cấp")
@@ -113,7 +124,7 @@ def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[f
         raise ValueError("--sfx-volume phải trong khoảng 0–2")
     if metadata["duration"] <= 0:
         raise ValueError("Input có duration không hợp lệ")
-    if args.no_caption and args.caption != DEFAULT_CAPTION:
+    if args.no_caption and args.caption is not None:
         raise ValueError("Không dùng --caption cùng --no-caption")
     return (
         1.0 if args.no_zoom else args.zoom,
@@ -121,29 +132,74 @@ def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[f
     )
 
 
-def build_video_filter(zoom: float, contrast: float, caption_file: Path | None) -> str:
-    filters: list[str] = []
-    if zoom != 1.0:
-        # Crop back to the input aspect after scaling; this keeps the central
-        # HUD visible as far as possible but can hide edge HUD elements.
-        filters.extend(
-            [
-                f"scale=ceil(iw*{zoom}/2)*2:ceil(ih*{zoom}/2)*2",
-                f"crop=iw/{zoom}:ih/{zoom}",
-            ]
+def build_video_filter(
+    zoom: float,
+    contrast: float,
+    caption_file: Path | None,
+    caption_position: str,
+    layout: str,
+) -> str:
+    """Build a vertical graph that keeps the full source in a blurred layout."""
+    if layout == "blur":
+        background = (
+            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,gblur=sigma=20[background]"
         )
+        foreground = "[fg]"
+    else:
+        background = ""
+        foreground = ""
+    if zoom != 1.0 and layout == "blur":
+        foreground += (
+            f"scale=ceil(iw*{zoom}/2)*2:ceil(ih*{zoom}/2)*2,"
+            f"crop=iw/{zoom}:ih/{zoom},"
+        )
+    if layout == "blur":
+        foreground += (
+            "scale=1080:1920:force_original_aspect_ratio=decrease,"
+            "format=rgba,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black@0[foreground]"
+        )
+    if layout == "blur":
+        composed = "[background][foreground]overlay=(W-w)/2:(H-h)/2[vbase]"
+    else:
+        crop_prefix = "[fg]"
+        if zoom != 1.0:
+            crop_prefix += (
+                f"scale=ceil(iw*{zoom}/2)*2:ceil(ih*{zoom}/2)*2,"
+                f"crop=iw/{zoom}:ih/{zoom},"
+            )
+        composed = crop_prefix + (
+            "scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920[vbase]"
+        )
+    tail = "[vbase]"
     if contrast != 1.0:
-        filters.append(f"eq=contrast={contrast}:brightness=0")
+        tail += f"eq=contrast={contrast}:brightness=0"
     if caption_file is not None:
         if not Path(FONT_FILE).is_file():
             raise RuntimeError(f"Không tìm thấy font Unicode trong image: {FONT_FILE}")
-        filters.append(
-            "drawtext="
+        if caption_position == "center":
+            y_position = "(h-text_h)/2"
+        elif caption_position == "bottom":
+            y_position = "h-text_h-h*0.08"
+        else:
+            y_position = "h*0.08"
+        tail += (
+            ",drawtext="
             f"fontfile={FONT_FILE}:textfile={caption_file}:fontcolor=yellow:"
-            "fontsize=h/16:x=(w-text_w)/2:y=h*0.08:"
+            f"fontsize=h/16:x=(w-text_w)/2:y={y_position}:"
             "box=1:boxcolor=black@0.45:boxborderw=12"
         )
-    return ",".join(filters) or "null"
+    if tail == "[vbase]":
+        tail += "null"
+    tail += "[vout]"
+    graph_parts = ["[0:v]split=2[bg][fg]"] if layout == "blur" else ["[0:v]null[fg]"]
+    if background:
+        graph_parts.append(background)
+    if foreground:
+        graph_parts.append(foreground)
+    graph_parts.extend([composed, tail])
+    return ";".join(graph_parts)
 
 
 def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoom: float, contrast: float) -> None:
@@ -158,11 +214,13 @@ def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoo
         command.extend(["-i", str(path)])
     with tempfile.TemporaryDirectory(prefix="preset-giat-giat-") as temp_dir:
         caption_file: Path | None = None
-        if not args.no_caption:
+        if not args.no_caption and args.caption is not None:
             caption_file = Path(temp_dir) / "caption.txt"
             caption_file.write_text(args.caption, encoding="utf-8")
-        video_filter = build_video_filter(zoom, contrast, caption_file)
-        command.extend(["-filter:v", video_filter, "-map", "0:v:0"])
+        video_filter = build_video_filter(
+            zoom, contrast, caption_file, args.caption_position, args.layout
+        )
+        command.extend(["-filter_complex", video_filter, "-map", "[vout]"])
 
         if not external:
             if metadata["has_audio"]:
@@ -220,6 +278,8 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
             "zoom": zoom,
             "contrast": contrast,
             "caption": None if args.no_caption else args.caption,
+            "caption_position": args.caption_position,
+            "layout": args.layout,
             "music": None if args.no_music else (str(args.music) if args.music else None),
             "sfx": None if args.no_sfx else (str(args.sfx) if args.sfx else None),
             "sfx_at": None if args.no_sfx or args.sfx is None else args.sfx_at,
