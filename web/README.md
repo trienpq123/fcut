@@ -1,7 +1,36 @@
-# Web scaffold
+# Tử Chiến Clips · web MVP (WBS 2.1)
 
-Đây là ứng dụng Laravel 12 tối thiểu của Tử Chiến Clips. Route `/` chỉ hiển thị welcome; các tính năng upload, auth và worker sẽ được thêm ở task sau.
+Ứng dụng trong phạm vi MVP: đăng ký/đăng nhập, tải VOD MP4/MOV, và xem clip thật worker tạo. Upload lưu vùng private theo `user_id`; chỉ người sở hữu mới mở clip qua route xác thực. Không có dữ liệu mẫu, editor, export hay suy đoán 1v4.
 
-## Phát triển
+## Chạy local bằng Docker
 
-Chạy từ thư mục này theo hướng dẫn ở `../README.md`. Không commit `.env`, `vendor/`, `node_modules/` hoặc các file SQLite runtime.
+Từ thư mục gốc repository, tạo `.env` từ `.env.example` nếu chưa có (không ghi đè `.env` hiện tại):
+
+```sh
+test -f .env || cp .env.example .env
+docker compose build web
+docker compose up -d web mysql redis
+```
+
+Mặc định web ở `http://localhost:8000`. Nếu cổng đã dùng, chọn cổng khác khi chạy riêng, ví dụ `docker compose run -d --rm -p 8001:8000 web`; khi đó vẫn cần `mysql` và `redis` đang chạy. Image web chứa Python, OpenCV/Pillow, FFmpeg và Tesseract để gọi `worker/detect.py` và `worker/cut.py`; worker mount read-only vào web. Queue database chạy trong tiến trình queue của container web, nên request upload trả về ngay và trạng thái được cập nhật nền.
+
+`docker/php/uploads.ini` cho phép request multipart tới 2GB; Laravel vẫn kiểm tra tối đa 2GB và chỉ nhận MP4/MOV. Không đưa `.env`, VOD, `uploads/`, `clips/` hoặc runtime vào Git. Nếu sửa `worker/requirements-detect.txt` hoặc Dockerfile, chạy lại `docker compose build web`; volume MySQL/Redis không bị reset bởi build.
+
+## Luồng và trạng thái
+
+Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no_events` nếu detector không quan sát được event, hoặc `error` kèm thông báo. Worker ghi JSON runtime trong vùng private, gọi detector rồi cut theo manifest; clip tạo ra được ghi ownership của user và hiển thị dashboard. Candidate vẫn cần review frame: UI không biến uncertain thành kill/headshot chắc chắn.
+
+## Case thủ công
+
+1. Đăng ký tài khoản mới, đăng nhập, upload MP4 hợp lệ; xác nhận redirect nhanh, thấy `Đang chờ`/`Đang xử lý`, sau đó `Hoàn thành` và link clip mở được.
+2. Upload MOV hợp lệ; đăng nhập tài khoản khác rồi thử URL clip cũ: phải trả 404.
+3. Chọn `.txt`, MP3 hoặc file vượt 2GB: bị từ chối rõ ràng, không tạo Video.
+4. Dùng VOD không có pha quan sát được: trạng thái `Không có pha`, không tạo clip giả; worker lỗi thì trạng thái `Lỗi` có thông báo.
+5. Với video1/video2, đối chiếu frame quanh video1 khoảng 2,4s và 14,4s, video2 khoảng 7–8s. Đây là các mốc visual từng bị detector bỏ sót; cảnh báo không phải bằng chứng Headshot, Quadra, 1v4 hay điểm số.
+6. Bật/tắt sáng/tối, thu nhỏ màn hình và dùng bàn phím để kiểm tra focus/label. Font UI là font hệ thống, không request tài nguyên bên ngoài.
+
+Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.
+
+## Giới hạn hiện tại
+
+Xử lý phụ thuộc CPU, Tesseract/FFmpeg và queue; VOD dài có thể mất nhiều phút. Video không tiếng hoặc OCR không rõ có thể trả `no_events`; audio chưa là classifier. Detector có thể bỏ sót biểu tượng/mốc (đặc biệt video1 2,4s và 14,4s như quan sát trước), nên UI không tuyên bố chính xác tổng quát hay danh sách đầy đủ. MVP không chạy đồng thời nhiều job lớn và chưa có retry tự động; cần xem lại clip trước khi dùng tiếp.

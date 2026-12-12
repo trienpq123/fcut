@@ -14,11 +14,12 @@ services:
       DB_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE in .env}
       DB_USERNAME: ${MYSQL_USER:?Set MYSQL_USER in .env}
       DB_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      SESSION_DRIVER: file
+      QUEUE_CONNECTION: database
+      CACHE_STORE: file
       REDIS_CLIENT: phpredis
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      CACHE_STORE: redis
-      QUEUE_CONNECTION: redis
     depends_on:
       mysql:
         condition: service_healthy
@@ -29,6 +30,8 @@ services:
       - ./web/database:/var/www/html/database
       - fcut_web_runtime:/var/www/html/runtime
       - ./uploads:/var/www/html/storage/app/private/uploads
+      - ./worker:/var/www/html/worker:ro
+      - ./clips:/var/www/html/clips
   worker:
     build:
       context: .
