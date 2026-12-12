@@ -12,9 +12,9 @@ docker compose build web
 docker compose up -d web mysql redis
 ```
 
-Mặc định web ở `http://localhost:8000`. Nếu cổng đã dùng, chọn cổng khác khi chạy riêng, ví dụ `docker compose run -d --rm -p 8001:8000 web`; khi đó vẫn cần `mysql` và `redis` đang chạy. Image web chứa Python, OpenCV/Pillow, FFmpeg và Tesseract để gọi `worker/detect.py` và `worker/cut.py`; worker mount read-only vào web. Queue database chạy trong tiến trình queue của container web, nên request upload trả về ngay và trạng thái được cập nhật nền.
+Mặc định web ở `http://localhost:8000`. Nếu cổng đã dùng, chọn cổng khác khi chạy riêng, ví dụ `docker compose run -d --rm -p 8001:8000 web`; khi đó vẫn cần `mysql` và `redis` đang chạy. Image web chứa Python, OpenCV/Pillow, FFmpeg và Tesseract để gọi `worker/detect.py` và `worker/cut.py`; worker mount read-only vào web. Queue Redis chạy trong tiến trình queue của container web, nên request upload trả về ngay và trạng thái được cập nhật nền.
 
-`docker/php/uploads.ini` cho phép request multipart tới 2GB; Laravel vẫn kiểm tra tối đa 2GB và chỉ nhận MP4/MOV. Không đưa `.env`, VOD, `uploads/`, `clips/` hoặc runtime vào Git. Nếu sửa `worker/requirements-detect.txt` hoặc Dockerfile, chạy lại `docker compose build web`; volume MySQL/Redis không bị reset bởi build.
+`docker/php/uploads.ini` cho phép request multipart tới 2GB; Laravel vẫn kiểm tra tối đa 2GB và chỉ nhận MP4/MOV. Queue/cache dùng Redis (`QUEUE_CONNECTION=redis`, `CACHE_STORE=redis`); `REDIS_QUEUE_RETRY_AFTER=960` lớn hơn timeout job 900 giây để tránh Redis giao lại job khi detector/cut còn chạy. Entrypoint chạy package discovery và migration đồng bộ trước, chỉ mở HTTP/queue khi bootstrap thành công; nếu queue process chết, web dừng theo và container báo lỗi thay vì để trạng thái giả là đang xử lý. Không đưa `.env`, VOD, `uploads/`, `clips/` hoặc runtime vào Git. Nếu sửa `worker/requirements-detect.txt` hoặc Dockerfile, chạy lại `docker compose build web`; volume MySQL/Redis không bị reset bởi build.
 
 ## Luồng và trạng thái
 
@@ -26,7 +26,7 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 2. Upload MOV hợp lệ; đăng nhập tài khoản khác rồi thử URL clip cũ: phải trả 404.
 3. Chọn `.txt`, MP3 hoặc file vượt 2GB: bị từ chối rõ ràng, không tạo Video.
 4. Dùng VOD không có pha quan sát được: trạng thái `Không có pha`, không tạo clip giả; worker lỗi thì trạng thái `Lỗi` có thông báo.
-5. Với video1/video2, đối chiếu frame quanh video1 khoảng 2,4s và 14,4s, video2 khoảng 7–8s. Đây là các mốc visual từng bị detector bỏ sót; cảnh báo không phải bằng chứng Headshot, Quadra, 1v4 hay điểm số.
+5. Với video1/video2, đối chiếu frame quanh video1 khoảng 2,4s và 14,4s, video2 khoảng 7–8s. Đây là các mốc cần review; riêng kết quả detector đã quan sát video2 khoảng 7,2s ở trạng thái `uncertain`, không được gọi là bỏ sót chắc chắn. Cảnh báo không phải bằng chứng Headshot, Quadra, 1v4 hay điểm số.
 6. Bật/tắt sáng/tối, thu nhỏ màn hình và dùng bàn phím để kiểm tra focus/label. Font UI là font hệ thống, không request tài nguyên bên ngoài.
 
 Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.

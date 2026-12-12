@@ -15,11 +15,12 @@ services:
       DB_USERNAME: ${MYSQL_USER:?Set MYSQL_USER in .env}
       DB_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       SESSION_DRIVER: file
-      QUEUE_CONNECTION: database
-      CACHE_STORE: file
+      QUEUE_CONNECTION: redis
+      CACHE_STORE: redis
       REDIS_CLIENT: phpredis
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REDIS_QUEUE_RETRY_AFTER: 960
     depends_on:
       mysql:
         condition: service_healthy
