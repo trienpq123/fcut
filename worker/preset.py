@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-music", action="store_true", help="Tắt nhạc")
     parser.add_argument("--sfx", type=Path, default=None, help="File SFX do user cung cấp")
     parser.add_argument("--no-sfx", action="store_true", help="Tắt SFX")
+    parser.add_argument("--sfx-at", type=float, default=0.0, help="Giây bắt đầu phát SFX (mặc định: 0)")
+    parser.add_argument("--music-volume", type=float, default=0.22, help="Âm lượng nhạc, 0–2")
+    parser.add_argument("--sfx-volume", type=float, default=0.45, help="Âm lượng SFX, 0–2")
     return parser.parse_args()
 
 
@@ -77,18 +80,6 @@ def probe(input_path: Path) -> dict[str, Any]:
     }
 
 
-def escape_drawtext(value: str) -> str:
-    """Escape text for the FFmpeg drawtext filter without invoking a shell."""
-    return (
-        value.replace("\\", "\\\\")
-        .replace(":", "\\:")
-        .replace("'", "\\'")
-        .replace("%", "\\%")
-        .replace("[", "\\[")
-        .replace("]", "\\]")
-    )
-
-
 def output_dir_for(input_path: Path, requested: Path | None) -> Path:
     if requested is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -112,6 +103,14 @@ def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[f
         raise ValueError(f"Không tìm thấy file nhạc: {args.music}")
     if args.sfx and not args.sfx.is_file():
         raise ValueError(f"Không tìm thấy file SFX: {args.sfx}")
+    if args.sfx_at < 0 or args.sfx_at >= metadata["duration"]:
+        raise ValueError("--sfx-at phải nằm trong khoảng [0, duration)")
+    if args.sfx_at and not args.sfx:
+        raise ValueError("--sfx-at chỉ dùng được khi có --sfx")
+    if not 0 <= args.music_volume <= 2:
+        raise ValueError("--music-volume phải trong khoảng 0–2")
+    if not 0 <= args.sfx_volume <= 2:
+        raise ValueError("--sfx-volume phải trong khoảng 0–2")
     if metadata["duration"] <= 0:
         raise ValueError("Input có duration không hợp lệ")
     if args.no_caption and args.caption != DEFAULT_CAPTION:
@@ -122,7 +121,7 @@ def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[f
     )
 
 
-def build_video_filter(zoom: float, contrast: float, caption: str | None) -> str:
+def build_video_filter(zoom: float, contrast: float, caption_file: Path | None) -> str:
     filters: list[str] = []
     if zoom != 1.0:
         # Crop back to the input aspect after scaling; this keeps the central
@@ -135,13 +134,12 @@ def build_video_filter(zoom: float, contrast: float, caption: str | None) -> str
         )
     if contrast != 1.0:
         filters.append(f"eq=contrast={contrast}:brightness=0")
-    if caption is not None:
+    if caption_file is not None:
         if not Path(FONT_FILE).is_file():
             raise RuntimeError(f"Không tìm thấy font Unicode trong image: {FONT_FILE}")
-        text = escape_drawtext(caption)
         filters.append(
             "drawtext="
-            f"fontfile={FONT_FILE}:text='{text}':fontcolor=yellow:"
+            f"fontfile={FONT_FILE}:textfile={caption_file}:fontcolor=yellow:"
             "fontsize=h/16:x=(w-text_w)/2:y=h*0.08:"
             "box=1:boxcolor=black@0.45:boxborderw=12"
         )
@@ -151,37 +149,61 @@ def build_video_filter(zoom: float, contrast: float, caption: str | None) -> str
 def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoom: float, contrast: float) -> None:
     music = None if args.no_music else args.music
     sfx = None if args.no_sfx else args.sfx
-    external = [path for path in (music, sfx) if path is not None]
+    external = [("music", music), ("sfx", sfx)]
+    external = [(kind, path) for kind, path in external if path is not None]
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(args.input)]
-    for path in external:
+    for kind, path in external:
+        if kind == "music":
+            command.extend(["-stream_loop", "-1"])
         command.extend(["-i", str(path)])
-    caption = None if args.no_caption else args.caption
-    video_filter = build_video_filter(zoom, contrast, caption)
-    command.extend(["-filter:v", video_filter, "-map", "0:v:0"])
+    with tempfile.TemporaryDirectory(prefix="preset-giat-giat-") as temp_dir:
+        caption_file: Path | None = None
+        if not args.no_caption:
+            caption_file = Path(temp_dir) / "caption.txt"
+            caption_file.write_text(args.caption, encoding="utf-8")
+        video_filter = build_video_filter(zoom, contrast, caption_file)
+        command.extend(["-filter:v", video_filter, "-map", "0:v:0"])
 
-    if not external:
-        if metadata["has_audio"]:
-            command.extend(["-map", "0:a:0?", "-c:a", "aac"])
+        if not external:
+            if metadata["has_audio"]:
+                command.extend(["-map", "0:a:0?", "-c:a", "aac"])
+            else:
+                command.extend(["-an"])
         else:
-            command.extend(["-an"])
-    else:
-        # Keep the original game audio when present, then add user assets at
-        # conservative levels. No synthetic music/SFX is created by default.
-        audio_filters: list[str] = []
-        for index, path in enumerate(external, start=1):
-            volume = "0.22" if path == music else "0.45"
-            audio_filters.append(f"[{index}:a]volume={volume}[ext{index}]")
-        mix_inputs = []
-        if metadata["has_audio"]:
-            mix_inputs.append("[0:a:0]")
-        mix_inputs.extend(f"[ext{index}]" for index in range(1, len(external) + 1))
-        filter_complex = ";".join(audio_filters)
-        filter_complex += (";" if filter_complex else "") + "".join(mix_inputs)
-        filter_complex += f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2[aout]"
-        command.extend(["-filter_complex", filter_complex, "-map", "[aout]", "-c:a", "aac"])
+            # Music is looped and trimmed to clip duration; SFX is delayed
+            # once, never looped. The game stream is always the first mix
+            # input when present, so it defines the output duration.
+            audio_filters: list[str] = []
+            mix_inputs: list[str] = []
+            if metadata["has_audio"]:
+                audio_filters.append(
+                    f"[0:a:0]aresample=async=1:first_pts=0,atrim=duration={metadata['duration']}[game]"
+                )
+                mix_inputs.append("[game]")
+            for index, (kind, _) in enumerate(external, start=1):
+                if kind == "music":
+                    audio_filters.append(
+                        f"[{index}:a]volume={args.music_volume},atrim=duration={metadata['duration']}[music]"
+                    )
+                    mix_inputs.append("[music]")
+                else:
+                    delay_ms = round(args.sfx_at * 1000)
+                    audio_filters.append(
+                        f"[{index}:a]volume={args.sfx_volume},adelay={delay_ms}:all=1,"
+                        f"atrim=duration={metadata['duration']},apad=whole_dur={metadata['duration']}[sfx]"
+                    )
+                    mix_inputs.append("[sfx]")
+            if len(mix_inputs) == 1:
+                audio_filters.append(f"{mix_inputs[0]}anull[aout]")
+            else:
+                audio_filters.append(
+                    "".join(mix_inputs)
+                    + f"amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2[aout]"
+                )
+            command.extend(["-filter_complex", ";".join(audio_filters), "-map", "[aout]", "-c:a", "aac"])
 
-    command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(metadata["duration"]), str(output)])
-    run_tool(command, f"FFmpeg preset {output.name}")
+        command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(metadata["duration"]), str(output)])
+        run_tool(command, f"FFmpeg preset {output.name}")
 
 
 def process(args: argparse.Namespace) -> dict[str, Any]:
@@ -200,6 +222,9 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
             "caption": None if args.no_caption else args.caption,
             "music": None if args.no_music else (str(args.music) if args.music else None),
             "sfx": None if args.no_sfx else (str(args.sfx) if args.sfx else None),
+            "sfx_at": None if args.no_sfx or args.sfx is None else args.sfx_at,
+            "music_volume": None if args.no_music or args.music is None else args.music_volume,
+            "sfx_volume": None if args.no_sfx or args.sfx is None else args.sfx_volume,
         },
         "input_has_audio": metadata["has_audio"],
         "limitations": [
