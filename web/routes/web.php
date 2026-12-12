@@ -1,5 +1,24 @@
 <?php
 
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DashboardController;
 use Illuminate\Support\Facades\Route;
 
-Route::view('/', 'welcome');
+Route::get('/app.css', static fn () => response(
+    file_get_contents(resource_path('css/app.css')),
+    200,
+    ['Content-Type' => 'text/css; charset=UTF-8'],
+))->name('app.css');
+
+Route::middleware('guest')->group(function (): void {
+    Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
+    Route::post('/login', [AuthController::class, 'login'])->name('login.store');
+    Route::post('/register', [AuthController::class, 'register'])->name('register');
+});
+
+Route::middleware('auth')->group(function (): void {
+    Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+    Route::post('/vods', [DashboardController::class, 'upload'])->name('vods.store');
+    Route::get('/clips/{clip}/file', [DashboardController::class, 'download'])->name('clips.file');
+    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+});
