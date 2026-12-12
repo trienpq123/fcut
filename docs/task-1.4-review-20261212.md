@@ -4,20 +4,26 @@ Tài liệu này ghi lại một lượt chạy được chủ dự án cho phé
 
 ## Cách chạy
 
-Chạy từ thư mục gốc, dùng Docker Compose; mỗi lệnh phải dùng thư mục output mới:
+Chạy từ thư mục gốc, dùng Docker Compose; mỗi lệnh phải dùng thư mục output mới. JSON được redirect vào `/tmp` của máy host, nên lệnh `cut.py` phải bind-mount đúng thư mục đó vào container (container chỉ đọc được đường dẫn bên trong mount):
 
 ```sh
-mkdir -p /tmp/fcut-task14
-docker compose run --rm worker python worker/detect.py uploads/video1.mp4 > /tmp/fcut-task14/video1.json
-docker compose run --rm worker python worker/cut.py uploads/video1.mp4 \
-  --events-json /tmp/fcut-task14/video1.json \
+EVENTS_DIR=/tmp/fcut-task14-$(date +%s)
+mkdir -p "$EVENTS_DIR"
+docker compose run --rm worker python worker/detect.py uploads/video1.mp4 \
+  > "$EVENTS_DIR/video1.json"
+docker compose run --rm -v "$EVENTS_DIR:/tmp/events:ro" worker \
+  python worker/cut.py uploads/video1.mp4 \
+  --events-json /tmp/events/video1.json \
   --output-dir clips/task14-cut-video1-YYYYMMDD
-docker compose run --rm worker python worker/preset.py \
-  clips/task14-cut-video1-YYYYMMDD/clip-01-review-knock.mp4 \
+
+# Chọn path thật từ manifest, không đoán tên clip-01; thay index nếu muốn clip khác.
+CLIP_PATH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["clips"][0]["path"])' \
+  clips/task14-cut-video1-YYYYMMDD/manifest.json)
+docker compose run --rm worker python worker/preset.py "$CLIP_PATH" \
   --output-dir clips/task14-preset-video1-YYYYMMDD/clip-01
 ```
 
-Lặp các lệnh với `video2.mp4` và tên thư mục khác. Lượt này được bọc bằng `subprocess.run(..., timeout=180)` cho mỗi detector và `timeout=120` cho cut; preset từng clip có `timeout=90`. Không chạy test suite và không tạo test tự động. Preset mặc định không truyền caption, nhạc hoặc SFX; do đó không tự thêm nội dung hay tài sản chưa được cấp quyền.
+Lặp các lệnh với `video2.mp4`, tên thư mục khác và `video2.json`; luôn đọc `manifest.json` để lấy path clip thực tế thay vì giả định hậu tố `review-knock`. `--output-dir` phải là thư mục chưa tồn tại; không trỏ vào thư mục output/user đang có để tránh ghi đè. Lượt này được bọc bằng `subprocess.run(..., timeout=180)` cho mỗi detector và `timeout=120` cho cut; preset từng clip có `timeout=90`. Không chạy test suite và không tạo test tự động. Preset mặc định không truyền caption, nhạc hoặc SFX; nếu input là clip ngang đã được `cut.py` pad, chỉ thêm `--remove-pad-16x9` sau khi đã xác nhận nguồn và xem lại HUD; `--layout crop` cũng là lựa chọn có thể cắt HUD, không tự bật. Do đó không tự thêm nội dung hoặc tài sản chưa được cấp quyền.
 
 ## Kết quả lượt chạy
 
