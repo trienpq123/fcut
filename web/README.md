@@ -30,9 +30,9 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 
 ## Editor review (WBS 2.2)
 
-Từ thư viện, bấm một clip để mở editor của chính user đó. Preview phát file clip thật; caption Unicode được hiển thị trên video, màu `Giật Giật`/`Cinematic` áp dụng filter preview, slow-mo đổi playback rate 0,5×, và trim đầu/cuối giới hạn theo thời lượng clip sau khi metadata video tải xong. Nút lưu ghi các lựa chọn vào cột JSON `clips.edit_settings` qua `ClipEditorRequest`; đây là metadata review, chưa tạo file render và không thay đổi VOD/clip nguồn.
+Từ thư viện, bấm một clip để mở editor của chính user đó. Preview phát file clip thật; caption Unicode được hiển thị trên video, màu `Giật Giật`/`Cinematic` áp dụng filter preview, slow-mo bảo thủ ở playback rate 0,8× (editor chưa có FPS nguồn đáng tin để tự chọn 0,5×), và trim đầu/cuối có cả range kéo lẫn số, giới hạn theo duration metadata video sau khi tải. Khi đang phát hoặc tua qua biên, preview đưa playhead về trong khoảng đã chọn và dừng ở cuối. Nút lưu ghi các lựa chọn vào cột JSON `clips.edit_settings` qua `ClipEditorRequest`; đây là metadata review, chưa tạo file render và không thay đổi VOD/clip nguồn.
 
-Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, nên editor chỉ hiển thị `Không dùng nhạc` và không bịa bài/URL. Khi có asset thật, cần bổ sung lựa chọn và luồng preview riêng; task này không tự thêm nhạc. Tùy chọn trim/slow-mo/màu mới tác động preview và metadata, không phải export.
+Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, nên editor chỉ hiển thị `Không dùng nhạc` và không bịa bài/URL; vì vậy WBS yêu cầu chọn 1 trong 3 bài chưa đáp ứng đầy đủ. Khi có asset thật, cần bổ sung lựa chọn và luồng preview riêng; task này không tự thêm nhạc. Tùy chọn trim/slow-mo/màu/caption chỉ tác động preview và metadata, không phải export.
 
 ## Case thủ công
 
@@ -42,7 +42,7 @@ Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, 
 4. Dùng VOD không có pha quan sát được: trạng thái `Không có pha`, không tạo clip giả; worker lỗi thì trạng thái `Lỗi` có thông báo.
 5. Với video1/video2, đối chiếu frame quanh video1 khoảng 2,4s và 14,4s, video2 khoảng 7–8s. Đây là các mốc cần review; riêng kết quả detector đã quan sát video2 khoảng 7,2s ở trạng thái `uncertain`, không được gọi là bỏ sót chắc chắn. Cảnh báo không phải bằng chứng Headshot, Quadra, 1v4 hay điểm số.
 6. Bật/tắt sáng/tối, thu nhỏ màn hình và dùng bàn phím để kiểm tra focus/label. Font UI là font hệ thống, không request tài nguyên bên ngoài.
-7. Trong một clip thuộc tài khoản, mở editor, nhập caption có dấu/`%`, đổi màu, bật slow-mo, đặt trim hợp lệ rồi bấm lưu; tải lại trang và xác nhận JSON/preview giữ lựa chọn. Đặt trim âm, vượt duration hoặc end không lớn hơn start: Form Request phải từ chối bằng tiếng Việt.
+7. Trong một clip thuộc tài khoản, kéo range đầu/cuối và nhập số tương ứng, tua qua biên khi đang phát, nhập caption có dấu/`%`, đổi màu, bật slow-mo 0,8×, đặt trim hợp lệ rồi bấm lưu; tải lại trang và xác nhận JSON/preview giữ lựa chọn. Đặt trim âm, vượt duration hoặc end không lớn hơn start: Form Request phải từ chối bằng tiếng Việt.
 8. Đăng nhập user khác mở URL editor hoặc gửi PUT lưu clip: policy phải từ chối (HTTP 403), không lộ JSON hay video.
 
 Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.

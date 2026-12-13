@@ -13,7 +13,7 @@
     @if ($errors->any())<div class="alert alert-error" role="alert">{{ $errors->first() }}</div>@endif
     <section class="editor-layout">
         <div class="preview-shell">
-            <div class="preview-stage" data-color="{{ $settings['color'] ?? 'giat-giat' }}">
+            <div class="preview-stage" data-color="{{ $settings['color'] ?? 'giat-giat' }}" data-duration="{{ max(0, (float) $clip->end_seconds - (float) $clip->start_seconds) }}">
                 <video id="clip-preview" class="preview-video" controls preload="metadata" src="{{ route('clips.file', $clip) }}"></video>
                 <p id="preview-caption" class="preview-caption">{{ $settings['caption'] ?? '' }}</p>
             </div>
@@ -33,24 +33,33 @@
                     <select name="music"><option value="none">Không dùng nhạc (chưa có asset hợp lệ)</option></select>
                 </label>
             </div>
-            <label class="check-row editor-check"><input type="checkbox" name="slow_mo" value="1" data-slow-mo @checked(old('slow_mo', $settings['slow_mo'] ?? false))> Preview slow-mo 0.5×</label>
-            <div class="form-grid">
-                <label>Trim đầu (giây)<input type="number" name="trim_start" min="0" step="0.1" required data-trim-start value="{{ old('trim_start', $settings['trim_start'] ?? 0) }}"></label>
-                <label>Trim cuối (giây)<input type="number" name="trim_end" min="0" step="0.1" data-trim-end value="{{ old('trim_end', $settings['trim_end'] ?? '') }}" placeholder="Hết clip"></label>
+            <label class="check-row editor-check"><input type="checkbox" name="slow_mo" value="1" data-slow-mo @checked(old('slow_mo', $settings['slow_mo'] ?? false))> Preview slow-mo 0,8× (bảo thủ, chưa có FPS nguồn)</label>
+            <div class="trim-panel">
+                <div class="trim-heading"><span>Trim khoảng preview</span><output data-trim-output>0,0–{{ number_format($settings['trim_end'] ?? max(0, (float) $clip->end_seconds - (float) $clip->start_seconds), 1, ',', '') }}s</output></div>
+                <label class="range-label">Kéo đầu clip<input type="range" min="0" max="{{ max(0, (float) $clip->end_seconds - (float) $clip->start_seconds) }}" step="0.1" data-trim-start-range value="{{ old('trim_start', $settings['trim_start'] ?? 0) }}"></label>
+                <label class="range-label">Kéo cuối clip<input type="range" min="0" max="{{ max(0, (float) $clip->end_seconds - (float) $clip->start_seconds) }}" step="0.1" data-trim-end-range value="{{ old('trim_end', $settings['trim_end'] ?? max(0, (float) $clip->end_seconds - (float) $clip->start_seconds)) }}"></label>
+                <div class="form-grid">
+                    <label>Trim đầu (giây)<input type="number" name="trim_start" min="0" step="0.1" required data-trim-start value="{{ old('trim_start', $settings['trim_start'] ?? 0) }}"></label>
+                    <label>Trim cuối (giây)<input type="number" name="trim_end" min="0" step="0.1" data-trim-end value="{{ old('trim_end', $settings['trim_end'] ?? '') }}" placeholder="Hết clip"></label>
+                </div>
             </div>
-            <p class="field-help">Mốc trim tính từ đầu clip, không phải timestamp VOD. Giới hạn theo thời lượng clip thực khi submit.</p>
+            <p class="field-help">Mốc trim tính từ đầu clip, không phải timestamp VOD. Range và số đồng bộ theo duration metadata thật; nếu chưa tải metadata, dùng duration manifest làm gợi ý.</p>
             <button class="button button-primary" type="submit">Lưu tùy chọn review</button>
         </form>
     </section>
 </main>
 <script>
 const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});
-const video=document.querySelector('#clip-preview'), stage=document.querySelector('.preview-stage'), caption=document.querySelector('[data-caption]'), captionPreview=document.querySelector('#preview-caption'), color=document.querySelector('[data-color-select]'), slow=document.querySelector('[data-slow-mo]'), trimStart=document.querySelector('[data-trim-start]'), trimEnd=document.querySelector('[data-trim-end]');
-function syncPreview(){stage.dataset.color=color.value;captionPreview.textContent=caption.value;video.playbackRate=slow.checked?.5:1;}
+const video=document.querySelector('#clip-preview'), stage=document.querySelector('.preview-stage'), caption=document.querySelector('[data-caption]'), captionPreview=document.querySelector('#preview-caption'), color=document.querySelector('[data-color-select]'), slow=document.querySelector('[data-slow-mo]'), trimStart=document.querySelector('[data-trim-start]'), trimEnd=document.querySelector('[data-trim-end]'), trimStartRange=document.querySelector('[data-trim-start-range]'), trimEndRange=document.querySelector('[data-trim-end-range]'), trimOutput=document.querySelector('[data-trim-output]');
+let actualDuration=Number(stage.dataset.duration||0);
+function effectiveEnd(){return trimEnd.value===''?actualDuration:Number(trimEnd.value);}
+function syncTrim(changed){const duration=Math.max(actualDuration,.1);let start=Math.max(0,Math.min(duration,Number(trimStart.value||0))),end=Math.max(0,Math.min(duration,effectiveEnd()||duration));if(end<=start){if(changed==='start'){start=Math.max(0,Math.min(start,duration-.1));end=Math.min(duration,start+.1);}else{end=Math.max(.1,Math.min(duration,end));start=Math.max(0,end-.1);}}trimStart.value=start.toFixed(1);trimStartRange.value=start;trimEndRange.value=end;if(trimEnd.value!=='')trimEnd.value=end.toFixed(1);trimStartRange.max=duration;trimEndRange.max=duration;trimOutput.value=`${start.toFixed(1)}–${end.toFixed(1)}s`;if(video.currentTime<start)video.currentTime=start;if(video.currentTime>end){video.pause();video.currentTime=end;}}
+function syncPreview(){stage.dataset.color=color.value;captionPreview.textContent=caption.value;video.playbackRate=slow.checked?.8:1;syncTrim();}
 caption.addEventListener('input',syncPreview);color.addEventListener('change',syncPreview);slow.addEventListener('change',syncPreview);
-video.addEventListener('loadedmetadata',()=>{trimStart.max=video.duration.toFixed(1);trimEnd.max=video.duration.toFixed(1);});
-video.addEventListener('play',()=>{const start=Number(trimStart.value||0);if(video.currentTime<start)video.currentTime=start;});
-video.addEventListener('timeupdate',()=>{const end=Number(trimEnd.value);if(end>0&&video.currentTime>=end){video.pause();video.currentTime=end;}});syncPreview();
+trimStartRange.addEventListener('input',()=>{trimStart.value=trimStartRange.value;syncTrim('start');});trimEndRange.addEventListener('input',()=>{trimEnd.value=trimEndRange.value;syncTrim('end');});trimStart.addEventListener('input',()=>syncTrim('start'));trimEnd.addEventListener('input',()=>syncTrim('end'));
+video.addEventListener('loadedmetadata',()=>{actualDuration=video.duration;trimStart.max=actualDuration.toFixed(1);trimEnd.max=actualDuration.toFixed(1);trimStartRange.max=actualDuration.toFixed(1);trimEndRange.max=actualDuration.toFixed(1);syncTrim();});
+video.addEventListener('play',()=>{const start=Number(trimStart.value||0),end=effectiveEnd();if(video.currentTime<start||video.currentTime>=end)video.currentTime=start;});
+video.addEventListener('timeupdate',()=>{const end=effectiveEnd();if(end>0&&video.currentTime>=end){video.pause();video.currentTime=end;}});video.addEventListener('seeked',()=>{const start=Number(trimStart.value||0),end=effectiveEnd();if(video.currentTime<start)video.currentTime=start;if(video.currentTime>end){video.pause();video.currentTime=end;}});syncPreview();
 </script>
 </body>
 </html>
