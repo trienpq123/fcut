@@ -39,6 +39,8 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 
 Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.
 
+Kết quả kiểm tra HTTP sau khi sửa kiểu response: tài khoản sở hữu nhận `200`, `Content-Type: video/mp4`, hỗ trợ `Range` trả `206`; tài khoản khác nhận `403`. Container đang chạy giữ image cũ, vì vậy sau khi pull/nhận commit mới cần `docker compose build web` rồi recreate đúng container web theo cách triển khai của workspace (ví dụ `docker compose up -d --force-recreate web` trong lúc bảo trì); không reset volume MySQL/Redis.
+
 ## Giới hạn hiện tại
 
 Xử lý phụ thuộc CPU, Tesseract/FFmpeg và queue; VOD dài có thể mất nhiều phút. Video không tiếng hoặc OCR không rõ có thể trả `no_events`; audio chưa là classifier. Detector có thể bỏ sót biểu tượng/mốc (đặc biệt video1 2,4s và 14,4s như quan sát trước), nên UI không tuyên bố chính xác tổng quát hay danh sách đầy đủ. MVP không chạy đồng thời nhiều job lớn và chưa có retry tự động; cần xem lại clip trước khi dùng tiếp.

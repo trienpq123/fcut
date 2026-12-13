@@ -10,9 +10,9 @@ use App\Models\Clip;
 use App\Models\Video;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class DashboardController extends Controller
 {
@@ -41,7 +41,7 @@ final class DashboardController extends Controller
         return redirect()->route('dashboard')->with('status', 'Đã nhận video. Worker đang xử lý nền.');
     }
 
-    public function download(Request $request, Clip $clip): Response
+    public function download(Request $request, Clip $clip): BinaryFileResponse
     {
         Gate::authorize('view', $clip);
         $path = realpath(base_path($clip->path));
