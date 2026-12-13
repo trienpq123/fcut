@@ -1,0 +1,119 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\Video;
+use Illuminate\Support\Facades\Storage;
+use RuntimeException;
+use Symfony\Component\Process\Process;
+
+/**
+ * Coordinates the multi-step detector -> cutter pipeline for one VOD.
+ * Queue concerns (attempts, timeout and failed status) remain in the Job.
+ */
+final class VideoProcessingService
+{
+    private const PROCESS_TIMEOUT = 900;
+
+    public function process(Video $video): void
+    {
+        $video->update(['status' => 'processing', 'error_message' => null]);
+        $disk = Storage::disk('local');
+        $videoPath = $disk->path($video->stored_path);
+        if (! $disk->exists($video->stored_path) || ! is_file($videoPath)) {
+            throw new RuntimeException('Không tìm thấy file VOD đã lưu.');
+        }
+
+        $runtimeDirectory = 'runtime/videos/'.$video->id;
+        if (! $disk->makeDirectory($runtimeDirectory) && ! $disk->directoryExists($runtimeDirectory)) {
+            throw new RuntimeException('Không tạo được thư mục runtime cho video.');
+        }
+
+        $detect = $this->runProcess([
+            'python3', 'worker/detect.py', $videoPath, '--sample-fps', '5',
+        ], 'Detector');
+        $payload = json_decode($detect, true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($payload) || ! array_key_exists('events', $payload) || ! is_array($payload['events'])) {
+            throw new RuntimeException('Detector trả JSON không có danh sách events hợp lệ.');
+        }
+        $events = $payload['events'];
+        if (! $disk->put($runtimeDirectory.'/events.json', $detect)) {
+            throw new RuntimeException('Không ghi được JSON events runtime.');
+        }
+        $video->update(['event_count' => count($events)]);
+        if ($events === []) {
+            $video->update(['status' => 'no_events']);
+
+            return;
+        }
+
+        // Every run gets a fresh directory so retries cannot overwrite review output.
+        $outputDirectory = 'clips/web/'.$video->id.'-'.bin2hex(random_bytes(6));
+        $cut = $this->runProcess([
+            'python3', 'worker/cut.py', $videoPath,
+            '--events-json', $disk->path($runtimeDirectory.'/events.json'),
+            '--output-dir', $outputDirectory,
+        ], 'Cắt clip');
+        $manifest = json_decode($cut, true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($manifest) || ! isset($manifest['clips']) || ! is_array($manifest['clips'])) {
+            throw new RuntimeException('Cutter trả manifest không có danh sách clips hợp lệ.');
+        }
+
+        foreach ($manifest['clips'] as $clip) {
+            $this->saveClip($video, $clip);
+        }
+        $video->update(['status' => $video->clips()->exists() ? 'completed' : 'no_events']);
+    }
+
+    /** @param list<string> $command */
+    private function runProcess(array $command, string $name): string
+    {
+        $process = new Process($command, base_path());
+        $process->setTimeout(self::PROCESS_TIMEOUT);
+        $process->run();
+        if (! $process->isSuccessful()) {
+            $diagnostic = trim($process->getErrorOutput());
+            throw new RuntimeException($name.' thất bại'.($diagnostic === '' ? '.' : ': '.$diagnostic));
+        }
+
+        return $process->getOutput();
+    }
+
+    /** @param mixed $clip */
+    private function saveClip(Video $video, mixed $clip): void
+    {
+        if (! is_array($clip)) {
+            throw new RuntimeException('Cutter trả một clip không hợp lệ.');
+        }
+        $path = $clip['path'] ?? null;
+        $events = $clip['events'] ?? null;
+        if (! is_string($path) || $path === '' || ! is_array($events)
+            || ! isset($clip['start_seconds'], $clip['end_seconds'])
+            || ! is_numeric($clip['start_seconds']) || ! is_numeric($clip['end_seconds'])) {
+            throw new RuntimeException('Manifest có clip thiếu path, mốc thời gian hoặc events.');
+        }
+
+        $absolutePath = realpath(base_path($path));
+        $clipRoot = realpath(base_path('clips'));
+        if ($absolutePath === false || $clipRoot === false
+            || ! str_starts_with($absolutePath, $clipRoot.DIRECTORY_SEPARATOR)
+            || ! is_file($absolutePath)) {
+            throw new RuntimeException('Manifest trỏ tới file clip không tồn tại hoặc ngoài thư mục clips.');
+        }
+        $firstEvent = $events[0] ?? [];
+        if (! is_array($firstEvent)) {
+            throw new RuntimeException('Manifest có event trong clip không hợp lệ.');
+        }
+        $video->clips()->create([
+            'user_id' => $video->user_id,
+            'path' => $path,
+            'label' => is_string($firstEvent['event'] ?? null) ? $firstEvent['event'] : null,
+            'start_seconds' => (float) $clip['start_seconds'],
+            'end_seconds' => (float) $clip['end_seconds'],
+            'status' => 'ready',
+            'review_required' => true,
+        ]);
+    }
+}
