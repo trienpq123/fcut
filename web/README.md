@@ -70,3 +70,13 @@ Xử lý phụ thuộc CPU, Tesseract/FFmpeg và queue; VOD dài có thể mất
 - Quyền/lỗi: chủ clip video2 tải `200 video/mp4` (2.095.284 bytes); tài khoản khác nhận `403`; trim không hợp lệ (start `7,5`, end `7,8` trên clip 7,8s) bị Form Request redirect lại editor và không ghi thiết lập. Caption chứa `%` trước đây làm drawtext lỗi/không hiện; đã sửa bằng escape `%` khi ghi textfile và kiểm tra lại frame video1 thấy nguyên văn.
 
 Đây là output runtime của dữ liệu test cô lập, không đưa clip/JSON vào Git; kết quả không phải cam kết mọi VOD. Chưa có ba asset nhạc hợp lệ nên cả hai case dùng `music=none`; chưa kiểm tra nghe trực tiếp, chỉ đo stream bằng ffprobe/volumedetect. Container thử 8007 do task tạo đã được dừng sau kiểm tra; container 8006, volume và dữ liệu có sẵn không bị dừng/xóa.
+
+## Ghép highlight nhiều clip (WBS 2.4, phụ thuộc PR 14)
+
+Dashboard cho phép chọn từ hai đến 20 clip thuộc chính tài khoản, nhập số thứ tự rồi bấm `Ghép highlight`. Request kiểm tra owner từng clip; job Redis chạy queue `highlights` riêng để image cũ chỉ lắng nghe `default` không lấy nhầm job mới. Service re-check owner, ưu tiên `export_path` đã `completed`, nếu chưa có thì dùng `path` gốc, gọi FFmpeg bằng danh sách đối số và ghi file mới vào `clips/highlights/`; clip nguồn không bị đổi. Trạng thái là `queued` → `processing` → `completed` hoặc `error`, chỉ owner mới tải được file.
+
+Các input được chuẩn hóa 1080×1920/30fps để concat; clip không audio được thêm đoạn audio im lặng đúng thời lượng, còn clip có audio được giữ và ghép AAC. Vì vậy output luôn có audio stream tương thích nhưng đoạn từ input không tiếng vẫn im lặng; không khẳng định đã nghe nếu chỉ đo bằng ffprobe/volumedetect. Mục tiêu 15–60 giây là hướng dẫn WBS, không khóa sáng tạo; MVP không tự suy đoán 1v4, Headshot hoặc độ đầy đủ event.
+
+Kiểm tra thực tế trên image thử cổng 8007: tạo highlight test theo thứ tự `[clip video2, clip video2 không tiếng, clip video1]`, HTTP tạo trả 302, job `queued` → `processing` → `completed` khoảng 4 giây. Output `clips/highlights/3-27f179a8189c.mp4` dài `20,567s` so với tổng khoảng `20,6s`, H.264/AAC `1080×1920`; frame sheet xác nhận thứ tự hai đoạn video2 rồi video1, đoạn giữa đo `mean/max -91 dB` là im lặng. Owner tải `200 video/mp4` (9.217.472 bytes), user khác `403`; chọn một clip hoặc clip không thuộc owner bị từ chối và không tạo highlight. Đây là dữ liệu test cô lập; đã dọn row test/failed job và container 8007 sau khi kiểm tra, không dừng 8006.
+
+Giới hạn: UI dùng số thứ tự thay vì kéo thả; các clip khác tỷ lệ vẫn pad, không tracking/crop thông minh; job dài phụ thuộc CPU/FFmpeg và queue. Queue `highlights` cần image mới của PR này; nếu chỉ chạy image cũ, job sẽ không được xử lý đúng.

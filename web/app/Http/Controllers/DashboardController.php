@@ -6,11 +6,14 @@ namespace App\Http\Controllers;
 
 use App\Jobs\ProcessVideo;
 use App\Jobs\ExportClip;
+use App\Jobs\RenderHighlight;
 use App\Http\Requests\ClipEditorRequest;
+use App\Http\Requests\CreateHighlightRequest;
 use App\Http\Requests\ExportClipRequest;
 use App\Http\Requests\UploadVodRequest;
 use App\Models\Clip;
 use App\Models\Video;
+use App\Models\Highlight;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -22,8 +25,9 @@ final class DashboardController extends Controller
     public function index(Request $request): View
     {
         $videos = $request->user()->videos()->with(['clips' => fn ($query) => $query->latest()])->latest()->get();
+        $highlights = $request->user()->highlights()->latest()->get();
 
-        return view('dashboard', compact('videos'));
+        return view('dashboard', compact('videos', 'highlights'));
     }
 
     public function upload(UploadVodRequest $request): RedirectResponse
@@ -101,6 +105,21 @@ final class DashboardController extends Controller
         return redirect()->route('clips.edit', $clip)->with('status', 'Đã xếp hàng export; hãy tải lại để xem trạng thái.');
     }
 
+    public function createHighlight(CreateHighlightRequest $request): RedirectResponse
+    {
+        $data = $request->validated();
+        $order = array_map('intval', $data['order']);
+        $clipIds = array_map('intval', $data['clip_ids']);
+        usort($clipIds, static fn (int $left, int $right): int => ($order[$left] ?? PHP_INT_MAX) <=> ($order[$right] ?? PHP_INT_MAX));
+        $highlight = $request->user()->highlights()->create([
+            'clip_ids' => $clipIds,
+            'status' => 'queued',
+        ]);
+        RenderHighlight::dispatch($highlight)->onQueue('highlights');
+
+        return redirect()->route('dashboard')->with('status', 'Đã xếp hàng ghép highlight; hãy tải lại để xem trạng thái.');
+    }
+
     public function downloadExport(Request $request, Clip $clip): BinaryFileResponse
     {
         Gate::authorize('view', $clip);
@@ -108,6 +127,17 @@ final class DashboardController extends Controller
         $path = realpath(base_path($clip->export_path));
         $exportRoot = realpath(base_path('clips/exports'));
         abort_unless($path !== false && $exportRoot !== false && str_starts_with($path, $exportRoot.DIRECTORY_SEPARATOR), 404);
+
+        return response()->download($path, basename($path), ['Content-Type' => 'video/mp4']);
+    }
+
+    public function downloadHighlight(Request $request, Highlight $highlight): BinaryFileResponse
+    {
+        Gate::authorize('view', $highlight);
+        abort_unless($highlight->status === 'completed' && is_string($highlight->output_path), 404);
+        $path = realpath(base_path($highlight->output_path));
+        $root = realpath(base_path('clips/highlights'));
+        abort_unless($path !== false && $root !== false && str_starts_with($path, $root.DIRECTORY_SEPARATOR), 404);
 
         return response()->download($path, basename($path), ['Content-Type' => 'video/mp4']);
     }
