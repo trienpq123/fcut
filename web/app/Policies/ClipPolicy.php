@@ -11,6 +11,16 @@ final class ClipPolicy
 {
     public function view(User $user, Clip $clip): bool
     {
+        return $this->owns($user, $clip);
+    }
+
+    public function update(User $user, Clip $clip): bool
+    {
+        return $this->owns($user, $clip);
+    }
+
+    private function owns(User $user, Clip $clip): bool
+    {
         return $clip->user_id === $user->id;
     }
 }

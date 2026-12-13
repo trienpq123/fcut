@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Jobs\ProcessVideo;
+use App\Http\Requests\ClipEditorRequest;
 use App\Http\Requests\UploadVodRequest;
 use App\Models\Clip;
 use App\Models\Video;
@@ -49,5 +50,41 @@ final class DashboardController extends Controller
         abort_unless($path !== false && $clipRoot !== false && str_starts_with($path, $clipRoot.DIRECTORY_SEPARATOR), 404);
 
         return response()->file($path, ['Content-Type' => 'video/mp4']);
+    }
+
+    public function edit(Request $request, Clip $clip): View
+    {
+        Gate::authorize('view', $clip);
+
+        return view('clips.edit', [
+            'clip' => $clip,
+            'settings' => $clip->edit_settings ?? [
+                'caption' => '',
+                'music' => 'none',
+                'slow_mo' => false,
+                'trim_start' => 0,
+                'trim_end' => null,
+                'color' => 'giat-giat',
+            ],
+            'musicAssets' => [],
+        ]);
+    }
+
+    public function update(ClipEditorRequest $request, Clip $clip): RedirectResponse
+    {
+        $data = $request->validated();
+        $clip->update([
+            'edit_settings' => [
+                'caption' => $data['caption'] ?? '',
+                'music' => $data['music'],
+                'slow_mo' => (bool) ($data['slow_mo'] ?? false),
+                'trim_start' => (float) $data['trim_start'],
+                'trim_end' => ($data['trim_end'] ?? null) === null || $data['trim_end'] === ''
+                    ? null : (float) $data['trim_end'],
+                'color' => $data['color'],
+            ],
+        ]);
+
+        return redirect()->route('clips.edit', $clip)->with('status', 'Đã lưu tùy chọn review cho clip.');
     }
 }
