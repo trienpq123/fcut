@@ -21,7 +21,7 @@ final class ClipEditorRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'caption' => ['nullable', 'string', 'max:160'],
+            'caption' => ['nullable', 'string', 'max:72'],
             // No music asset is committed yet; "none" is the only honest option.
             'music' => ['required', 'in:none'],
             'slow_mo' => ['sometimes', 'boolean'],
@@ -34,7 +34,7 @@ final class ClipEditorRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'caption.max' => 'Caption tối đa 160 ký tự.',
+            'caption.max' => 'Caption tối đa 72 ký tự để không che HUD.',
             'music.in' => 'Chưa có tài sản nhạc hợp lệ; hãy để Không dùng nhạc.',
             'music.required' => 'Hãy chọn trạng thái nhạc.',
             'trim_start.required' => 'Cần có mốc bắt đầu.',

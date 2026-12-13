@@ -21,7 +21,7 @@
         </div>
         <form method="post" action="{{ route('clips.update', $clip) }}" class="editor-form">
             @csrf @method('PUT')
-            <label>Caption tiếng Việt <textarea name="caption" rows="3" maxlength="160" data-caption placeholder="Nhập caption nếu cần">{{ old('caption', $settings['caption'] ?? '') }}</textarea></label>
+            <label>Caption tiếng Việt <textarea name="caption" rows="3" maxlength="72" data-caption placeholder="Nhập caption nếu cần">{{ old('caption', $settings['caption'] ?? '') }}</textarea></label>
             <div class="form-grid">
                 <label>Màu hiển thị
                     <select name="color" data-color-select>

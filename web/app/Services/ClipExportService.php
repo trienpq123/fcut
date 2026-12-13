@@ -94,7 +94,7 @@ final class ClipExportService
             $captionRelative = 'runtime/exports/'.$clipId.'-'.bin2hex(random_bytes(6)).'.txt';
             // drawtext parses '%' expansions even when the caption comes from
             // textfile; escape it before writing so user text remains literal.
-            $captionForDrawtext = str_replace('%', '\\%', $caption);
+            $captionForDrawtext = str_replace('%', '\\%', $this->formatCaption($caption));
             if (! Storage::disk('local')->put($captionRelative, $captionForDrawtext)) {
                 throw new RuntimeException('Không ghi được caption tạm cho export.');
             }
@@ -103,7 +103,7 @@ final class ClipExportService
                 Storage::disk('local')->delete($captionRelative);
                 throw new RuntimeException('Không tìm thấy font Unicode cho caption export.');
             }
-            $video .= ',drawtext=fontfile='.self::filterPath($font).':textfile='.self::filterPath(Storage::disk('local')->path($captionRelative)).':fontcolor=yellow:fontsize=54:x=(w-text_w)/2:y=h*0.82:box=1:boxcolor=black@0.45';
+            $video .= ',drawtext=fontfile='.self::filterPath($font).':textfile='.self::filterPath(Storage::disk('local')->path($captionRelative)).':fontcolor=yellow:fontsize=min(h/28\\,w/18):x=(w-text_w)/2:y=h-text_h-h*0.08:fix_bounds=1:box=1:boxcolor=black@0.45:boxborderw=12';
         }
         $video .= '[v]';
         $graph = $video;
@@ -121,6 +121,45 @@ final class ClipExportService
     private static function number(float $value): string
     {
         return number_format($value, 3, '.', '');
+    }
+
+    private function formatCaption(string $caption): string
+    {
+        if (mb_strlen($caption) > 72) {
+            throw new RuntimeException('Caption tối đa 72 ký tự để không che HUD.');
+        }
+        $words = preg_split('/\\s+/u', trim($caption), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $lines = [];
+        $line = '';
+        foreach ($words as $word) {
+            if (mb_strlen($word) > 24) {
+                if ($line !== '') {
+                    $lines[] = $line;
+                    $line = '';
+                }
+                while (mb_strlen($word) > 24) {
+                    $lines[] = mb_substr($word, 0, 24);
+                    $word = mb_substr($word, 24);
+                }
+                $line = $word;
+                continue;
+            }
+            $candidate = $line === '' ? $word : $line.' '.$word;
+            if (mb_strlen($candidate) > 24) {
+                $lines[] = $line;
+                $line = $word;
+            } else {
+                $line = $candidate;
+            }
+        }
+        if ($line !== '') {
+            $lines[] = $line;
+        }
+        if (count($lines) > 3) {
+            throw new RuntimeException('Caption dài quá vùng an toàn (tối đa 3 dòng).');
+        }
+
+        return implode("\n", $lines);
     }
 
     private static function filterPath(string $path): string
