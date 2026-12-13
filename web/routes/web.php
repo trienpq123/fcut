@@ -22,5 +22,9 @@ Route::middleware('auth')->group(function (): void {
     Route::get('/clips/{clip}/file', [DashboardController::class, 'download'])->name('clips.file');
     Route::get('/clips/{clip}/edit', [DashboardController::class, 'edit'])->name('clips.edit');
     Route::put('/clips/{clip}/edit', [DashboardController::class, 'update'])->name('clips.update');
+    Route::post('/clips/{clip}/export', [DashboardController::class, 'export'])->name('clips.export');
+    Route::get('/clips/{clip}/export/file', [DashboardController::class, 'downloadExport'])->name('clips.export.file');
+    Route::post('/highlights', [DashboardController::class, 'createHighlight'])->name('highlights.store');
+    Route::get('/highlights/{highlight}/file', [DashboardController::class, 'downloadHighlight'])->name('highlights.file');
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 });

@@ -7,10 +7,11 @@ if [ ! -s runtime/.env ]; then cp .env.example runtime/.env; fi
 if ! grep -q '^APP_KEY=base64:' runtime/.env; then php artisan key:generate --force; fi
 touch database/database.sqlite
 chown -R app:app runtime database storage bootstrap/cache
+# Clear caches from an older image before loading the current routes/config.
 # Bootstrap must finish before either HTTP or queue starts. With `set -e`, a
 # package/migration error exits the container instead of serving a false-ready
 # application.
-su -s /bin/sh app -c 'php artisan package:discover --ansi && php artisan migrate --force'
+su -s /bin/sh app -c 'php artisan optimize:clear && php artisan package:discover --ansi && php artisan migrate --force'
 
 queue_pid=''
 web_pid=''
@@ -20,7 +21,7 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-su -s /bin/sh app -c 'exec php artisan queue:work redis --sleep=1 --tries=1 --timeout=900' &
+su -s /bin/sh app -c 'exec php artisan queue:work redis --queue=default,highlights --sleep=1 --tries=1 --timeout=900' &
 queue_pid=$!
 su -s /bin/sh app -c 'exec php artisan serve --host=0.0.0.0 --port=8000' &
 web_pid=$!

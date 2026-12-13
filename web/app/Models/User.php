@@ -57,4 +57,9 @@ class User extends Authenticatable
     {
         return $this->hasMany(Clip::class);
     }
+
+    public function highlights(): HasMany
+    {
+        return $this->hasMany(Highlight::class);
+    }
 }

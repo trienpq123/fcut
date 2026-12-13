@@ -47,6 +47,18 @@
             <button class="button button-primary" type="submit">Lưu tùy chọn review</button>
         </form>
     </section>
+    <section class="export-panel" aria-labelledby="export-title">
+        <div><span class="section-kicker">EXPORT / 01</span><h2 id="export-title">Render bản đã chỉnh</h2><p>Worker dùng JSON hiện tại, tạo file H.264 1080×1920 mới và giữ clip nguồn.</p></div>
+        @if ($clip->export_status === 'completed')
+            <a class="button button-secondary" href="{{ route('clips.export.file', $clip) }}">Tải file export ↗</a>
+        @elseif (in_array($clip->export_status, ['queued', 'processing'], true))
+            <span class="status status-processing">{{ $clip->export_status === 'queued' ? 'Đang chờ export' : 'Đang render' }}</span>
+        @elseif ($clip->export_status === 'error')
+            <p class="error-detail">Export lỗi: {{ $clip->export_error }}</p>
+        @else
+            <form method="post" action="{{ route('clips.export', $clip) }}">@csrf<button class="button button-primary" type="submit">Export clip</button></form>
+        @endif
+    </section>
 </main>
 <script>
 const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});
