@@ -21,6 +21,7 @@ final class Clip extends Model
         'end_seconds',
         'status',
         'review_required',
+        'edit_settings',
     ];
 
     protected function casts(): array
@@ -29,6 +30,7 @@ final class Clip extends Model
             'start_seconds' => 'float',
             'end_seconds' => 'float',
             'review_required' => 'boolean',
+            'edit_settings' => 'array',
         ];
     }
 
