@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Jobs\ProcessVideo;
+use App\Jobs\ExportClip;
 use App\Http\Requests\ClipEditorRequest;
+use App\Http\Requests\ExportClipRequest;
 use App\Http\Requests\UploadVodRequest;
 use App\Models\Clip;
 use App\Models\Video;
@@ -86,5 +88,27 @@ final class DashboardController extends Controller
         ]);
 
         return redirect()->route('clips.edit', $clip)->with('status', 'Đã lưu tùy chọn review cho clip.');
+    }
+
+    public function export(ExportClipRequest $request, Clip $clip): RedirectResponse
+    {
+        if ($clip->export_status === 'processing' || $clip->export_status === 'queued') {
+            return redirect()->route('clips.edit', $clip)->with('status', 'Export đang được xử lý.');
+        }
+        $clip->update(['export_status' => 'queued', 'export_error' => null]);
+        ExportClip::dispatch($clip);
+
+        return redirect()->route('clips.edit', $clip)->with('status', 'Đã xếp hàng export; hãy tải lại để xem trạng thái.');
+    }
+
+    public function downloadExport(Request $request, Clip $clip): BinaryFileResponse
+    {
+        Gate::authorize('view', $clip);
+        abort_unless($clip->export_status === 'completed' && is_string($clip->export_path), 404);
+        $path = realpath(base_path($clip->export_path));
+        $exportRoot = realpath(base_path('clips/exports'));
+        abort_unless($path !== false && $exportRoot !== false && str_starts_with($path, $exportRoot.DIRECTORY_SEPARATOR), 404);
+
+        return response()->download($path, basename($path), ['Content-Type' => 'video/mp4']);
     }
 }

@@ -1,6 +1,6 @@
 # Tử Chiến Clips · web MVP (WBS 2.1)
 
-Ứng dụng trong phạm vi MVP: đăng ký/đăng nhập, tải VOD MP4/MOV, xem clip thật worker tạo, và editor review từng clip của user. Upload lưu vùng private theo `user_id`; chỉ người sở hữu mới mở hoặc sửa tùy chọn clip qua policy. Không có dữ liệu mẫu, render/export (WBS 2.3) hay suy đoán 1v4.
+Ứng dụng trong phạm vi MVP: đăng ký/đăng nhập, tải VOD MP4/MOV, xem clip thật worker tạo, editor review và export nền từng clip của user. Upload lưu vùng private theo `user_id`; chỉ người sở hữu mới mở, sửa tùy chọn hoặc tải export qua policy. Không có dữ liệu mẫu hay suy đoán 1v4.
 
 ## Chạy local bằng Docker
 
@@ -34,6 +34,10 @@ Từ thư viện, bấm một clip để mở editor của chính user đó. Pre
 
 Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, nên editor chỉ hiển thị `Không dùng nhạc` và không bịa bài/URL; vì vậy WBS yêu cầu chọn 1 trong 3 bài chưa đáp ứng đầy đủ. Khi có asset thật, cần bổ sung lựa chọn và luồng preview riêng; task này không tự thêm nhạc. Tùy chọn trim/slow-mo/màu/caption chỉ tác động preview và metadata, không phải export.
 
+## Export nền (WBS 2.3)
+
+Trong editor, bấm `Export clip` để tạo job Redis nền. Worker đọc JSON editor hiện tại, kiểm tra clip nguồn thuộc `clips/`, dùng FFmpeg render file mới H.264 1080×1920 trong `clips/exports/`, rồi cập nhật `queued` → `processing` → `completed` hoặc `error`; clip nguồn không bị ghi đè. Trim áp dụng cả video và audio nếu có, slow-mo dùng 0,8× bảo thủ, caption Unicode dùng textfile + DejaVu Sans, màu áp dụng filter; hiện không ghép nhạc vì chưa có asset hợp lệ. Chỉ file export `completed` mới có link tải và route vẫn kiểm tra owner/path.
+
 ## Case thủ công
 
 1. Đăng ký tài khoản mới, đăng nhập, upload MP4 hợp lệ; xác nhận redirect nhanh, thấy `Đang chờ`/`Đang xử lý`, sau đó `Hoàn thành` và link clip mở được.
@@ -44,11 +48,15 @@ Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, 
 6. Bật/tắt sáng/tối, thu nhỏ màn hình và dùng bàn phím để kiểm tra focus/label. Font UI là font hệ thống, không request tài nguyên bên ngoài.
 7. Trong một clip thuộc tài khoản, kéo range đầu/cuối và nhập số tương ứng, tua qua biên khi đang phát, nhập caption có dấu/`%`, đổi màu, bật slow-mo 0,8×, đặt trim hợp lệ rồi bấm lưu; tải lại trang và xác nhận JSON/preview giữ lựa chọn. Đặt trim âm, vượt duration hoặc end không lớn hơn start: Form Request phải từ chối bằng tiếng Việt.
 8. Đăng nhập user khác mở URL editor hoặc gửi PUT lưu clip: policy phải từ chối (HTTP 403), không lộ JSON hay video.
+9. Với clip thuộc user, bấm Export; refresh đến `Đang render` rồi `Hoàn thành`, tải MP4 và đối chiếu duration, kích thước 1080×1920, caption/màu/slow-mo, audio nếu nguồn có. Upload/kiểm tra clip nguồn từ video1 và video2 nếu có; xác nhận mỗi output nằm trong thư mục mới, clip nguồn vẫn phát được.
+10. Gửi export từ user khác hoặc đoán URL export: phải nhận 403/404; gây lỗi worker an toàn (ví dụ nguồn thiếu trong môi trường test tách biệt) phải hiển thị `Lỗi`, không báo hoàn thành giả.
 
 Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.
 
-Kết quả kiểm tra HTTP sau khi sửa kiểu response: tài khoản sở hữu nhận `200`, `Content-Type: video/mp4`, hỗ trợ `Range` trả `206`; tài khoản khác nhận `403`. Container đang chạy giữ image cũ, vì vậy sau khi pull/nhận commit mới cần `docker compose build web` rồi recreate đúng container web theo cách triển khai của workspace (ví dụ `docker compose up -d --force-recreate web` trong lúc bảo trì); không reset volume MySQL/Redis.
+Kết quả kiểm tra HTTP sau khi sửa kiểu response: tài khoản sở hữu nhận `200`, `Content-Type: video/mp4`, hỗ trợ `Range` trả `206`; tài khoản khác nhận `403`. Với export, cần kiểm tra thực tế bằng container/image mới sau migration; task này không khẳng định kết quả nếu chưa chạy. Container đang chạy giữ image cũ, vì vậy sau khi pull/nhận commit mới cần `docker compose build web` rồi recreate đúng container web theo cách triển khai của workspace (ví dụ `docker compose up -d --force-recreate web` trong lúc bảo trì); không reset volume MySQL/Redis.
 
 ## Giới hạn hiện tại
+
+Kiểm tra thực tế task 2.3 trên container thử riêng cổng 8007: clip video2 (clip 11) export qua HTTP/Redis đạt `completed`, mất khoảng dưới 5 giây, file `clips/exports/11-d8f24726dad9.mp4` có H.264/AAC, 1080×1920, 7,766s so với source 7,800s; tải owner trả 200 `video/mp4`, user khác trả 403. Clip video1 (clip 21, thiết lập đã lưu màu Cinematic) chạy qua service trong container đạt `completed` khoảng 2,3s, file `clips/exports/21-c99e38ebfda4.mp4` có H.264/AAC, 1080×1920, 4,983s so với source 5,000s; không còn caption temp trong runtime. Đây là hai output kiểm tra local, không phải cam kết chất lượng tổng quát; chưa kiểm tra bằng mắt/audio bằng trình phát trong task này.
 
 Xử lý phụ thuộc CPU, Tesseract/FFmpeg và queue; VOD dài có thể mất nhiều phút. Video không tiếng hoặc OCR không rõ có thể trả `no_events`; audio chưa là classifier. Detector có thể bỏ sót biểu tượng/mốc (đặc biệt video1 2,4s và 14,4s như quan sát trước), nên UI không tuyên bố chính xác tổng quát hay danh sách đầy đủ. MVP không chạy đồng thời nhiều job lớn và chưa có retry tự động; cần xem lại clip trước khi dùng tiếp.

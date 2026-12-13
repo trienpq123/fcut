@@ -22,6 +22,9 @@ final class Clip extends Model
         'status',
         'review_required',
         'edit_settings',
+        'export_status',
+        'export_path',
+        'export_error',
     ];
 
     protected function casts(): array
