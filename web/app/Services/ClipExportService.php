@@ -36,6 +36,7 @@ final class ClipExportService
         $relativeOutput = 'clips/exports/'.$clip->id.'-'.bin2hex(random_bytes(6)).'.mp4';
         $output = base_path($relativeOutput);
         $captionRelative = null;
+        $exported = false;
         try {
             $filters = $this->filters($settings, $source, $start, $end, $clip->id);
             $captionRelative = $filters['caption_relative'];
@@ -64,7 +65,11 @@ final class ClipExportService
                 throw new RuntimeException('FFmpeg export thất bại'.($diagnostic === '' ? '.' : ': '.$diagnostic));
             }
             $clip->update(['export_status' => 'completed', 'export_path' => $relativeOutput]);
+            $exported = true;
         } finally {
+            if (! $exported && is_file($output)) {
+                unlink($output);
+            }
             if ($captionRelative !== null) {
                 Storage::disk('local')->delete($captionRelative);
             }
