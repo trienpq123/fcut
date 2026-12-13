@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,8 +39,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--caption-position",
         choices=("top", "center", "bottom"),
-        default="top",
-        help="Vị trí caption khi bật (mặc định: top)",
+        default="bottom",
+        help="Vị trí caption khi bật (mặc định: bottom để tránh HUD phía trên)",
     )
     parser.add_argument(
         "--layout",
@@ -131,10 +132,37 @@ def validate_args(args: argparse.Namespace, metadata: dict[str, Any]) -> tuple[f
         raise ValueError("Input có duration không hợp lệ")
     if args.no_caption and args.caption is not None:
         raise ValueError("Không dùng --caption cùng --no-caption")
+    if args.caption is not None and len(args.caption) > 72:
+        raise ValueError("Caption tối đa 72 ký tự để tránh che HUD; hãy rút gọn nội dung")
     return (
         1.0 if args.no_zoom else args.zoom,
         1.0 if args.no_contrast else args.contrast,
     )
+
+
+def format_caption(caption: str) -> str:
+    """Wrap a bounded Unicode caption into a small, readable safe area."""
+    words = caption.strip().split()
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        if len(word) > 24:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.extend(textwrap.wrap(word, width=24, break_long_words=True, break_on_hyphens=False))
+            continue
+        candidate = word if not current else f"{current} {word}"
+        if len(candidate) > 24:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    if len(lines) > 3:
+        raise ValueError("Caption dài quá vùng an toàn (tối đa 3 dòng)")
+    return "\n".join(lines)
 
 
 def build_video_filter(
@@ -196,8 +224,8 @@ def build_video_filter(
         tail += (
             ",drawtext="
             f"fontfile={FONT_FILE}:textfile={caption_file}:fontcolor=yellow:"
-            f"fontsize=h/16:x=(w-text_w)/2:y={y_position}:"
-            "box=1:boxcolor=black@0.45:boxborderw=12"
+            f"fontsize=min(h/28\\,w/18):x=(w-text_w)/2:y={y_position}:"
+            "fix_bounds=1:box=1:boxcolor=black@0.45:boxborderw=12"
         )
     if tail == "[vbase]":
         tail += "null"
@@ -225,7 +253,7 @@ def render(args: argparse.Namespace, output: Path, metadata: dict[str, Any], zoo
         caption_file: Path | None = None
         if not args.no_caption and args.caption is not None:
             caption_file = Path(temp_dir) / "caption.txt"
-            caption_file.write_text(args.caption, encoding="utf-8")
+            caption_file.write_text(format_caption(args.caption), encoding="utf-8")
         video_filter = build_video_filter(
             zoom,
             contrast,

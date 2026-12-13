@@ -17,7 +17,7 @@ docker compose run --rm worker python worker/preset.py \
   --caption 'GÁNH TEAM' --no-music --no-sfx
 ```
 
-Các tùy chọn `--no-zoom`, `--no-contrast`, `--no-caption`, `--no-music`, `--no-sfx` tắt từng phần; `--zoom`, `--contrast`, `--caption`, `--caption-position top|center|bottom` và `--layout blur|crop` cho phép điều chỉnh. `blur` giữ toàn bộ gameplay trên nền mờ; `crop` lấp đầy khung dọc nhưng có thể mất HUD hai mép và không giả định an toàn. Clip từ `cut.py` đã là 1080x1920 với gameplay ngang nằm giữa và viền đen; để xử lý đúng chuỗi cut → preset, chỉ khi đã xác nhận input là output cut ngang hãy thêm `--remove-pad-16x9`, ví dụ:
+Các tùy chọn `--no-zoom`, `--no-contrast`, `--no-caption`, `--no-music`, `--no-sfx` tắt từng phần; `--zoom`, `--contrast`, `--caption`, `--caption-position top|center|bottom` và `--layout blur|crop` cho phép điều chỉnh. Caption tối đa 72 ký tự, được xuống tối đa 3 dòng và fit trong vùng an toàn; vị trí mặc định là `bottom` để tránh HUD/kill feed phía trên. Caption dài hơn bị từ chối rõ ràng thay vì bị cắt im lặng. `blur` giữ toàn bộ gameplay trên nền mờ; `crop` lấp đầy khung dọc nhưng có thể mất HUD hai mép và không giả định an toàn. Clip từ `cut.py` đã là 1080x1920 với gameplay ngang nằm giữa và viền đen; để xử lý đúng chuỗi cut → preset, chỉ khi đã xác nhận input là output cut ngang hãy thêm `--remove-pad-16x9`, ví dụ:
 
 ```sh
 docker compose run --rm worker python worker/preset.py \
