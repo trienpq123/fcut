@@ -38,6 +38,8 @@ Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, 
 
 Trong editor, bấm `Export clip` để tạo job Redis nền. Worker đọc JSON editor hiện tại, kiểm tra clip nguồn thuộc `clips/`, dùng FFmpeg render file mới H.264 1080×1920 trong `clips/exports/`, rồi cập nhật `queued` → `processing` → `completed` hoặc `error`; clip nguồn không bị ghi đè. Trim áp dụng cả video và audio nếu có, slow-mo dùng 0,8× bảo thủ, caption Unicode dùng textfile + DejaVu Sans, màu áp dụng filter; hiện không ghép nhạc vì chưa có asset hợp lệ. Chỉ file export `completed` mới có link tải và route vẫn kiểm tra owner/path.
 
+Route tải export là `clips.export.file` (`GET /clips/{clip}/export/file`). Nếu editor báo `Route [clips.export.file] not defined`, container đang chạy image cũ (hoặc cache route cũ), không phải URL để đoán lại: build/recreate web từ commit hiện tại, để entrypoint chạy `optimize:clear`, package discovery và migration trước khi mở web/queue. Ví dụ môi trường thử riêng: `docker compose build web && docker compose run --rm -p 8007:8000 web`; không dừng container/volume đang phục vụ người dùng, và không chạy `route:cache` thủ công từ source cũ.
+
 ## Case thủ công
 
 1. Đăng ký tài khoản mới, đăng nhập, upload MP4 hợp lệ; xác nhận redirect nhanh, thấy `Đang chờ`/`Đang xử lý`, sau đó `Hoàn thành` và link clip mở được.
@@ -53,10 +55,18 @@ Trong editor, bấm `Export clip` để tạo job Redis nền. Worker đọc JSO
 
 Khi kiểm tra, xem JSON/manifest runtime và frame clip thay vì chỉ dựa `completed`; `completed` chỉ nói worker tạo được file, không phải mọi event đã nhận diện. Task này không chạy test suite/test tự động; các case trên là hướng dẫn kiểm tra thực tế.
 
-Kết quả kiểm tra HTTP sau khi sửa kiểu response: tài khoản sở hữu nhận `200`, `Content-Type: video/mp4`, hỗ trợ `Range` trả `206`; tài khoản khác nhận `403`. Với export, cần kiểm tra thực tế bằng container/image mới sau migration; task này không khẳng định kết quả nếu chưa chạy. Container đang chạy giữ image cũ, vì vậy sau khi pull/nhận commit mới cần `docker compose build web` rồi recreate đúng container web theo cách triển khai của workspace (ví dụ `docker compose up -d --force-recreate web` trong lúc bảo trì); không reset volume MySQL/Redis.
+Kết quả kiểm tra HTTP sau khi sửa kiểu response: tài khoản sở hữu nhận `200`, `Content-Type: video/mp4`, hỗ trợ `Range` trả `206`; tài khoản khác nhận `403`. Container thử `8007` từ image mới của commit này đã chạy `optimize:clear`, route list có cả `clips.export` và `clips.export.file`, trang editor trả `200`, link route tải thực trả `200 video/mp4`; container `8006` đang có image cũ không có route này và không được dừng trong kiểm tra. Khi triển khai bản sửa, cần `docker compose build web` rồi recreate đúng container web theo cách triển khai của workspace (ví dụ `docker compose up -d --force-recreate web` trong lúc bảo trì); không reset volume MySQL/Redis.
 
 ## Giới hạn hiện tại
 
 Kiểm tra thực tế task 2.3 trên container thử riêng cổng 8007: clip video2 (clip 11) export qua HTTP/Redis đạt `completed`, mất khoảng dưới 5 giây, file `clips/exports/11-d8f24726dad9.mp4` có H.264/AAC, 1080×1920, 7,766s so với source 7,800s; tải owner trả 200 `video/mp4`, user khác trả 403. Clip video1 (clip 21, thiết lập đã lưu màu Cinematic) chạy qua service trong container đạt `completed` khoảng 2,3s, file `clips/exports/21-c99e38ebfda4.mp4` có H.264/AAC, 1080×1920, 4,983s so với source 5,000s; không còn caption temp trong runtime. Đây là hai output kiểm tra local, không phải cam kết chất lượng tổng quát; chưa kiểm tra bằng mắt/audio bằng trình phát trong task này.
 
 Xử lý phụ thuộc CPU, Tesseract/FFmpeg và queue; VOD dài có thể mất nhiều phút. Video không tiếng hoặc OCR không rõ có thể trả `no_events`; audio chưa là classifier. Detector có thể bỏ sót biểu tượng/mốc (đặc biệt video1 2,4s và 14,4s như quan sát trước), nên UI không tuyên bố chính xác tổng quát hay danh sách đầy đủ. MVP không chạy đồng thời nhiều job lớn và chưa có retry tự động; cần xem lại clip trước khi dùng tiếp.
+
+### Kiểm tra thủ công editor → export (image thử 8007)
+
+- Video1: lưu clip test riêng với trim `0,5–4,0s`, slow-mo `0,8×`, màu `Cinematic`, caption Unicode `ĐẸP 100%: CÂN, GÁNH TEAM`; HTTP lưu trả `302`, job đi qua `queued` → `processing` → `completed` khoảng vài giây. File `clips/exports/25-204efad50742.mp4` có H.264/AAC, `1080×1920`, dài `4,354s` so với kỳ vọng `(4,0−0,5)/0,8 = 4,375s`; frame đã xem thấy caption vàng và màu cinematic. `volumedetect` đo audio có nội dung (`mean -11,6 dB`, `max -0,0 dB`); đây là đo stream, không phải tuyên bố đã nghe trực tiếp.
+- Video2: lưu clip test riêng với trim `0,4–6,8s`, slow-mo tắt, màu `Giật Giật`, caption `KNOCK: 100%, TEST`; HTTP lưu/export trả `302`, job hoàn thành khoảng vài giây. File `clips/exports/26-a6cf3045332b.mp4` có H.264/AAC, `1080×1920`, dài `6,367s` so với kỳ vọng `6,4s`; frame đã xem thấy caption vàng và hình gameplay. `volumedetect` đo audio (`mean -21,5 dB`, `max -2,1 dB`), chỉ xác nhận stream/biên độ chứ chưa khẳng định nghe trực tiếp.
+- Quyền/lỗi: chủ clip video2 tải `200 video/mp4` (2.095.284 bytes); tài khoản khác nhận `403`; trim không hợp lệ (start `7,5`, end `7,8` trên clip 7,8s) bị Form Request redirect lại editor và không ghi thiết lập. Caption chứa `%` trước đây làm drawtext lỗi/không hiện; đã sửa bằng escape `%` khi ghi textfile và kiểm tra lại frame video1 thấy nguyên văn.
+
+Đây là output runtime của dữ liệu test cô lập, không đưa clip/JSON vào Git; kết quả không phải cam kết mọi VOD. Chưa có ba asset nhạc hợp lệ nên cả hai case dùng `music=none`; chưa kiểm tra nghe trực tiếp, chỉ đo stream bằng ffprobe/volumedetect. Container thử 8007 do task tạo đã được dừng sau kiểm tra; container 8006, volume và dữ liệu có sẵn không bị dừng/xóa.

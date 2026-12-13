@@ -92,7 +92,10 @@ final class ClipExportService
         $caption = trim((string) ($settings['caption'] ?? ''));
         if ($caption !== '') {
             $captionRelative = 'runtime/exports/'.$clipId.'-'.bin2hex(random_bytes(6)).'.txt';
-            if (! Storage::disk('local')->put($captionRelative, $caption)) {
+            // drawtext parses '%' expansions even when the caption comes from
+            // textfile; escape it before writing so user text remains literal.
+            $captionForDrawtext = str_replace('%', '\\%', $caption);
+            if (! Storage::disk('local')->put($captionRelative, $captionForDrawtext)) {
                 throw new RuntimeException('Không ghi được caption tạm cho export.');
             }
             $font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
