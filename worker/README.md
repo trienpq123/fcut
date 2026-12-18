@@ -58,6 +58,8 @@ Heuristic icon dùng tỷ lệ khung hình và tỷ lệ diện tích/kích thư
 
 Detector quét hình học cụm icon và hint đỏ trước bằng OpenCV; chỉ frame ứng viên mới chạy OCR layout và OCR chữ số trên mask đỏ. OCR layout gộp các ROI tương đối thành một ảnh và giới hạn kích thước ảnh theo tỷ lệ để giảm chi phí, nhưng hint chỉ là bộ lọc candidate chứ không phải bằng chứng. Có thể giảm `--sample-fps` để khảo sát nhanh hoặc chọn `--layout` khi đã biết bố cục, nhưng việc giảm mẫu có thể bỏ qua icon/overlay ngắn; đây là giới hạn vận hành chưa được benchmark tổng quát.
 
+VOD dài được chia thành các đoạn khoảng 2 phút và quét song song bằng nhiều tiến trình; bước xác minh candidate cũng chạy song song. `--workers` mặc định là số CPU − 1 (tối đa 6), `--workers 1` chạy tuần tự. Mỗi tiến trình gọi Tesseract với `OMP_THREAD_LIMIT=1` để không tranh CPU. Kết quả và thứ tự event giữ như quét tuần tự; điểm đầu mỗi đoạn dùng seek của OpenCV nên với video VFR mốc frame có thể lệch nhẹ như bước xác minh hiện có. Mức tăng tốc phụ thuộc CPU/RAM của Docker và chưa được đo trên VOD thật. `cut.py` seek trước khi mở input (`-ss` trước `-i`) và encode `libx264 -preset veryfast`, nên mỗi clip không còn phải giải mã từ đầu VOD tới điểm cắt.
+
 ## Chạy bằng Docker Compose (khuyến nghị)
 
 Không cần cài Python hoặc Tesseract trên máy host. Chạy các lệnh từ thư mục gốc của workspace:

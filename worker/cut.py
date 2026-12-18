@@ -226,16 +226,21 @@ def render_clip(video: Path, output: Path, group: ClipGroup) -> None:
             "-hide_banner",
             "-loglevel",
             "error",
-            "-i",
-            str(video),
+            # Seek before opening the input: FFmpeg jumps near the keyframe
+            # instead of decoding the whole VOD up to the clip.  Because the
+            # clip is re-encoded, the cut point remains frame accurate.
             "-ss",
             f"{group.start:.3f}",
+            "-i",
+            str(video),
             "-t",
             f"{duration:.3f}",
             "-vf",
             filter_graph,
             "-c:v",
             "libx264",
+            "-preset",
+            "veryfast",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
