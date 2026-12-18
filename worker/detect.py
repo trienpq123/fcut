@@ -306,7 +306,8 @@ def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
     samples = np.frombuffer(result.stdout, dtype=np.int16)
     if samples.size == 0:
         return None, "Video không có audio track hoặc audio rỗng"
-    return samples.astype(np.float32), None
+    # Keep PCM as int16; convert only the short windows used for evidence.
+    return samples, None
 
 
 def audio_transient(
@@ -326,8 +327,8 @@ def audio_transient(
     end = min(samples.size, center + short_radius)
     local_start = max(0, center - local_radius)
     local_end = min(samples.size, center + local_radius)
-    short = samples[start:end]
-    local = samples[local_start:local_end]
+    short = samples[start:end].astype(np.float32)
+    local = samples[local_start:local_end].astype(np.float32)
     if short.size == 0 or local.size == 0:
         return {"available": True, "observed": False, "reason": "Ngoài phạm vi audio"}
 
@@ -490,10 +491,15 @@ def detect_events(
     frame_height: int | None = None
     try:
         while True:
-            ok, frame = capture.read()
-            if not ok:
+            if not capture.grab():
                 break
             frames_read += 1
+            if frame_index % frame_step != 0:
+                frame_index += 1
+                continue
+            ok, frame = capture.retrieve()
+            if not ok:
+                raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
             if frame_width is None:
                 frame_height, frame_width = frame.shape[:2]
             if frame_index % frame_step == 0:
@@ -518,11 +524,8 @@ def detect_events(
                 # Keep a separate knock candidate when icon and an independent
                 # red-number/shape hint overlap. Both remain uncertain and
                 # never count as kill/2-of-3.
-                knock_icon = knock_icon_signal(frame, cv2)
-                damage = red_damage_signal(frame, cv2, pytesseract)
-                if knock_icon["observed"] and (
-                    damage["candidate_observed"] or damage["visual_hint"]
-                ):
+                damage = red_damage_signal(frame, cv2, pytesseract) if knock_hint["observed"] else None
+                if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
                     candidates.append(
                         {
                             "event": "Knock",

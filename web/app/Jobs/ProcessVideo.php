@@ -17,7 +17,7 @@ final class ProcessVideo implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
-    public int $timeout = 900;
+    public int $timeout = 21600;
 
     public function __construct(private readonly Video $video)
     {
