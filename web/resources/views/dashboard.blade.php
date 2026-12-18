@@ -8,6 +8,7 @@
 <body>
 <header class="topbar"><a class="wordmark" href="{{ route('dashboard') }}">TỬ CHIẾN <span>CLIPS</span></a><div class="top-actions"><button class="theme-button" type="button" data-theme-toggle aria-label="Đổi giao diện sáng tối">◐</button><span>{{ auth()->user()->name }}</span><form method="post" action="{{ route('logout') }}">@csrf<button class="text-button" type="submit">Đăng xuất</button></form></div></header>
 <main class="workspace">
+    <p><a class="button button-secondary" href="{{ route('projects.index') }}">Quản lý project ↗</a></p>
     <section class="hero"><div><span class="eyebrow">WORKSPACE / 01</span><h1>Biến VOD thành<br><em>những pha đáng nhớ.</em></h1><p>Upload một video Free Fire, bấm Cắt và theo dõi trạng thái thật của worker.</p></div><div class="hero-mark" aria-hidden="true">✦</div></section>
     @if (session('status'))<div class="alert alert-success" role="status">{{ session('status') }}</div>@endif
     @if ($errors->any())<div class="alert alert-error" role="alert">{{ $errors->first() }}</div>@endif

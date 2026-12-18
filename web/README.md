@@ -28,6 +28,12 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 - `VideoProcessingService` đảm nhiệm nghiệp vụ nhiều bước detect → ghi JSON events → cut → đọc manifest → lưu Clip. Job chỉ giữ cấu hình queue, inject service vào `handle()` và đưa exception cho `failed()` cập nhật trạng thái `error`; không dùng repository/interface chỉ để thêm layer.
 - JSON detector/manifest hỏng hoặc clip bị thiếu/ra ngoài thư mục `clips` sẽ làm job lỗi rõ ràng, không âm thầm bỏ qua rồi gắn `no_events`.
 
+## Project editor – quản lý project (PE 1.1)
+
+Từ dashboard chọn **Quản lý project** để tạo, xem danh sách, mở lại và đổi tên project. Mỗi project thuộc tài khoản đã tạo; project của tài khoản khác không truy cập được. Task này chưa có thư viện video hoặc timeline, dữ liệu VOD/clip cũ được giữ riêng và chưa tự chuyển vào project.
+
+Case thủ công: tạo hai project, đổi tên một project, đăng xuất/đăng nhập và mở lại; nhập tên rỗng hoặc quá 120 ký tự để kiểm tra thông báo; đăng nhập tài khoản khác và thử đường dẫn project để xác nhận không truy cập được; xác nhận VOD/clip cũ vẫn hiện ở dashboard. Chưa chạy ứng dụng hoặc test trong task này.
+
 ## Editor review (WBS 2.2)
 
 Từ thư viện, bấm một clip để mở editor của chính user đó. Preview phát file clip thật; caption Unicode được hiển thị trên video, màu `Giật Giật`/`Cinematic` áp dụng filter preview, slow-mo bảo thủ ở playback rate 0,8× (editor chưa có FPS nguồn đáng tin để tự chọn 0,5×), và trim đầu/cuối có cả range kéo lẫn số, giới hạn theo duration metadata video sau khi tải. Khi đang phát hoặc tua qua biên, preview đưa playhead về trong khoảng đã chọn và dừng ở cuối. Nút lưu ghi các lựa chọn vào cột JSON `clips.edit_settings` qua `ClipEditorRequest`; đây là metadata review, chưa tạo file render và không thay đổi VOD/clip nguồn.
