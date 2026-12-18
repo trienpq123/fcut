@@ -24,11 +24,11 @@ Kiểm tra thủ công: chạy VOD ngắn và dài, xem các giai đoạn chuy�
 
 ## Luồng và trạng thái
 
-Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no_events` nếu detector không quan sát được event, hoặc `error` kèm thông báo. Worker ghi JSON runtime trong vùng private, gọi detector rồi cut theo manifest; clip tạo ra được ghi ownership của user và hiển thị dashboard. Candidate vẫn cần review frame: UI không biến uncertain thành kill/headshot chắc chắn.
+Sau upload, Video ở trạng thái `uploaded`; khi bấm Cắt nhanh trong project, Video chuyển `queued` → `processing` → `completed`, hoặc `no_events` nếu detector không quan sát được event, hoặc `error` kèm thông báo. Worker ghi JSON runtime trong vùng private, gọi detector rồi cut theo manifest; clip tạo ra được ghi ownership của user và hiển thị dashboard. Candidate vẫn cần review frame: UI không biến uncertain thành kill/headshot chắc chắn.
 
 ### Vì sao dùng các cơ chế Laravel này
 
-- `LoginRequest`, `RegisterRequest` và `UploadVodRequest` là Form Request: mỗi request tự khai báo `authorize()`, rules và thông báo tiếng Việt; controller nhận dữ liệu đã qua `validated()` và chỉ điều phối HTTP.
+- `LoginRequest`, `RegisterRequest`, `ProjectVideoUploadRequest` và `TimelineRequest` là Form Request: mỗi request tự khai báo `authorize()`, rules và thông báo tiếng Việt; controller nhận dữ liệu đã qua `validated()` và chỉ điều phối HTTP.
 - `ClipPolicy` giới hạn thao tác xem file theo `clip.user_id`; route không mở trực tiếp thư mục upload. Eloquent giữ quan hệ `User`–`Video`–`Clip` và cast thời gian/trạng thái cần thiết.
 - `ProcessVideo` vẫn là queue job duy nhất cho pipeline nhiều bước detect → cut, dùng Redis và cập nhật trạng thái/lỗi thật; chưa thêm service/repository/interface vì MVP chỉ có một luồng sử dụng.
 - `VideoProcessingService` đảm nhiệm nghiệp vụ nhiều bước detect → ghi JSON events → cut → đọc manifest → lưu Clip. Job chỉ giữ cấu hình queue, inject service vào `handle()` và đưa exception cho `failed()` cập nhật trạng thái `error`; không dùng repository/interface chỉ để thêm layer.
@@ -36,7 +36,7 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 
 ## Thử cắt lại video lỗi
 
-Trên dashboard, chủ video có trạng thái **Lỗi** có thể bấm **Thử cắt lại** để xếp hàng lại bằng file đã upload. Không xóa video gốc hoặc clip cũ; nếu lần cũ đã tạo clip trước khi lỗi thì các clip đó được giữ và lần mới có thể tạo clip trùng. Mỗi lần chạy dùng thư mục sự kiện và clip riêng. Nút không áp dụng cho video đang chờ, đang xử lý hoặc đã hoàn thành; lỗi kết nối queue được báo lại thay vì báo thành công.
+**Luồng theo project:** tạo project → trong project, tab **Video gốc** upload một hoặc nhiều video (chỉ lưu, trạng thái `uploaded`) → chọn video ở selectbox **Cắt nhanh** (hoặc nút trên từng dòng) để xếp hàng cắt; video `error`/`no_events` có thể **Cắt lại**. Khi cắt xong, các clip mới được đẩy vào timeline của project (lưu trên bảng `projects`, cột `timeline` + `timeline_version`): thay đúng chỗ video gốc nếu video đang nằm trên track Video chính, nếu không thì nối cuối. Editor đang mở mà lưu timeline với phiên bản cũ sẽ nhận 409 và tải lại, nên không ghi đè các pha vừa được đẩy vào. Trang chủ chỉ hiển thị project nổi bật, các pha đã cắt nhanh (kèm khay ghép) và video đã export; không còn upload hay thử lại ở trang chủ.
 
 Case thủ công: với video lỗi của chính mình, bấm thử lại và theo dõi `Đang chờ` → `Đang xử lý` → kết quả; bấm hai lần liên tiếp để kiểm tra không tạo hai job; thử video của người khác, video không lỗi, video thiếu file nguồn và Redis không sẵn sàng. Với video từng có clip trước lỗi, xác nhận clip cũ còn nguyên và xem các clip mới. Chưa chạy các case này trong task.
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\Clip;
+use App\Models\Project;
 use App\Models\Video;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
@@ -88,10 +90,12 @@ final class VideoProcessingService
         }
 
         DB::transaction(function () use ($manifest, $video): void {
+            $clipIds = [];
             foreach ($manifest['clips'] as $clip) {
-                $this->saveClip($video, $clip);
+                $clipIds[] = $this->saveClip($video, $clip)->id;
             }
             $video->update(['status' => count($manifest['clips']) > 0 ? 'completed' : 'no_events']);
+            $this->pushToTimeline($video, $clipIds);
         });
     }
 
@@ -122,8 +126,45 @@ final class VideoProcessingService
         }
     }
 
+    /**
+     * PE 2.2: put the new clips on the project's main video track. If the
+     * source video sits on the track, its first occurrence is replaced by the
+     * clips (other occurrences removed); otherwise the clips are appended.
+     * The version bump makes an open editor reload instead of overwriting.
+     *
+     * @param  list<int>  $clipIds
+     */
+    private function pushToTimeline(Video $video, array $clipIds): void
+    {
+        if ($video->project_id === null || $clipIds === []) {
+            return;
+        }
+        $project = Project::query()->whereKey($video->project_id)->lockForUpdate()->first();
+        if ($project === null) {
+            return;
+        }
+        $clipItems = array_map(static fn (int $id): array => ['type' => 'clip', 'id' => $id], $clipIds);
+        $items = [];
+        $placed = false;
+        foreach ($project->timeline ?? [] as $item) {
+            if (is_array($item) && ($item['type'] ?? null) === 'video' && (int) ($item['id'] ?? 0) === (int) $video->id) {
+                if (! $placed) {
+                    array_push($items, ...$clipItems);
+                    $placed = true;
+                }
+
+                continue;
+            }
+            $items[] = $item;
+        }
+        if (! $placed) {
+            array_push($items, ...$clipItems);
+        }
+        $project->forceFill(['timeline' => $items, 'timeline_version' => $project->timeline_version + 1])->save();
+    }
+
     /** @param mixed $clip */
-    private function saveClip(Video $video, mixed $clip): void
+    private function saveClip(Video $video, mixed $clip): Clip
     {
         if (! is_array($clip)) {
             throw new RuntimeException('Cutter trả một clip không hợp lệ.');
@@ -147,14 +188,16 @@ final class VideoProcessingService
         if (! is_array($firstEvent)) {
             throw new RuntimeException('Manifest có event trong clip không hợp lệ.');
         }
-        $video->clips()->create([
+
+        return $video->clips()->create([
             'user_id' => $video->user_id,
             'path' => $path,
             'label' => is_string($firstEvent['event'] ?? null) ? $firstEvent['event'] : null,
             'start_seconds' => (float) $clip['start_seconds'],
             'end_seconds' => (float) $clip['end_seconds'],
             'status' => 'ready',
-            'review_required' => true,
+            // cut.py marks a clip review-free only when every event is confirmed and scored.
+            'review_required' => (bool) ($clip['review_required'] ?? true),
         ]);
     }
 }

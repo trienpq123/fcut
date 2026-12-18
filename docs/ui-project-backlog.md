@@ -12,12 +12,12 @@ Khung giao diện đã có theo mẫu: thư viện pha (lọc theo nhãn, thumbn
 - Nút "Mở editor clip" để trim, caption, màu, export từng pha.
 - "Xuất video" gửi các pha theo thứ tự timeline sang chức năng ghép highlight hiện có (2–20 pha).
 
-**Hạn chế tạm thời:** timeline chỉ lưu trên trình duyệt (localStorage); thư viện hiện mọi pha của tài khoản, chưa lọc theo project.
+**Luồng theo project (đã làm):** mọi upload và cắt nhanh nằm trong project; timeline lưu trên server có phiên bản; video cắt xong tự đẩy pha vào track Video chính (thay đúng chỗ video gốc nếu đang ở timeline). Trang chủ chỉ hiện project nổi bật, các pha đã cắt và video đã export.
 
 Các task còn thiếu, theo thứ tự đề xuất:
 
-- **NLE-1 — Lưu timeline trên server** theo project (thay localStorage), mở lại trên máy khác. Đi cùng PE 1.3.
-- **NLE-2 — Thư viện theo project:** chỉ hiện pha của VOD đã gắn vào project (phụ thuộc PE 1.2); nút "Upload & cắt thêm" upload thẳng vào project.
+- ~~**NLE-1 — Lưu timeline trên server**~~ — đã làm (timeline + `timeline_version` trên bảng projects).
+- ~~**NLE-2 — Thư viện theo project**~~ — đã làm (tab Video gốc + Pha đã cắt chỉ của project).
 - **NLE-3 — Trim và tách trên timeline:** kéo mép pha để cắt bớt, công cụ "Tách" tại đầu phát; xuất theo đoạn đã trim.
 - **NLE-4 — Xuất theo project:** trạng thái và file xuất hiển thị ngay trong trang project (hiện chuyển về dashboard), chọn 1080p/fps, bỏ giới hạn 20 pha nếu cần.
 - **NLE-5 — Track hiệu ứng:** slow-mo (0.5x chỉ khi VOD 60fps, 0.8x khi 30fps), rung màn hình, zoom; tối đa 2 hiệu ứng cùng lúc (Phase1-Bo-Sung-Rule).
@@ -28,9 +28,9 @@ Các task còn thiếu, theo thứ tự đề xuất:
 
 ## Ưu tiên cao — hoàn thiện luồng project
 
-1. **PE 1.2 — Video theo project:** upload/chọn nhiều VOD vào project; lưu quan hệ chủ sở hữu và project. Hiện upload ở dashboard đưa video vào thư viện VOD chung của tài khoản, chưa gắn project.
-2. **PE 1.3–1.4 — Timeline và preview:** kéo video vào timeline, sắp xếp, lưu và mở lại; phát theo thứ tự. Hiện chưa có timeline project hoặc nút mở editor timeline.
-3. **PE 2.1–2.2 — Cắt nhanh trên timeline:** chọn đúng video, xử lý nền và thay đoạn đã chọn bằng các clip sau khi thành công; giữ video nguồn và timeline nếu lỗi/không có pha.
+1. ~~**PE 1.2 — Video theo project**~~ — đã làm: upload nhiều video vào project, không tự cắt.
+2. **PE 1.3–1.4 — Timeline và preview:** đã có thêm/sắp xếp/xóa video gốc và pha, lưu server, phát theo thứ tự. Còn thiếu: tua tới vị trí bất kỳ trên cả timeline, thời lượng thật của video gốc trên thước thời gian.
+3. ~~**PE 2.1–2.2 — Cắt nhanh trong project**~~ — đã làm: selectbox chọn video để cắt; thành công thì pha thay video gốc trên timeline (hoặc nối cuối); lỗi/không có pha giữ timeline.
 4. **PE 2.3–2.4 — Phân loại và chỉnh tay:** cho người dùng tự đặt nhãn, lọc, trim và chia/sắp xếp đoạn.
 
 ## Ưu tiên trung bình — bổ sung thông tin và điều khiển trong mẫu

@@ -22,9 +22,11 @@ Route::middleware('auth')->group(function (): void {
     Route::post('/projects', [ProjectController::class, 'store'])->name('projects.store');
     Route::get('/projects/{project}', [ProjectController::class, 'show'])->whereNumber('project')->name('projects.show');
     Route::put('/projects/{project}', [ProjectController::class, 'update'])->whereNumber('project')->name('projects.update');
+    Route::post('/projects/{project}/videos', [ProjectController::class, 'storeVideos'])->whereNumber('project')->name('projects.videos.store');
+    Route::post('/projects/{project}/cut', [ProjectController::class, 'cutVideo'])->whereNumber('project')->name('projects.videos.cut');
+    Route::get('/projects/{project}/videos/{video}/file', [ProjectController::class, 'videoFile'])->whereNumber(['project', 'video'])->name('projects.videos.file');
+    Route::put('/projects/{project}/timeline', [ProjectController::class, 'updateTimeline'])->whereNumber('project')->name('projects.timeline');
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
-    Route::post('/vods', [DashboardController::class, 'upload'])->name('vods.store');
-    Route::post('/vods/{video}/retry', [DashboardController::class, 'retryVideo'])->name('vods.retry');
     Route::get('/vods/{video}/progress', [DashboardController::class, 'videoProgress'])->name('vods.progress');
     Route::get('/clips/{clip}/file', [DashboardController::class, 'download'])->name('clips.file');
     Route::get('/clips/{clip}/thumb', [DashboardController::class, 'thumbnail'])->name('clips.thumb');

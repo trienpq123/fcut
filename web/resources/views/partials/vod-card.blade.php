@@ -23,15 +23,13 @@
             @if ($video->status === 'error')
                 <p class="vod-sub vod-sub-error" title="{{ $video->error_message }}">{{ $video->error_message ?: 'Xử lý thất bại.' }}</p>
             @else
-                <p class="vod-sub">{{ $video->created_at->format('d/m/Y H:i') }} · <span @if ($busy) data-progress-text @endif>{{ $subtitle }}</span></p>
+                <p class="vod-sub">{{ $video->created_at->format('d/m/Y H:i') }} · <span @if ($busy) data-progress-text @endif>{{ $subtitle }}</span>@if ($video->project) · project <b>{{ $video->project->name }}</b>@endif</p>
             @endif
         </div>
         <div class="vod-actions">
             <span class="status-pill status-pill-{{ $video->status }}" @if ($busy) data-progress-label @endif>{{ $statusLabel }}</span>
-            @if ($video->status === 'completed' && $video->clips->isNotEmpty())
-                <a class="vod-action" href="{{ $editorUrl }}">Chọn timeline <span aria-hidden="true">↗</span></a>
-            @elseif ($video->status === 'error')
-                <form method="post" action="{{ route('vods.retry', $video) }}">@csrf<button class="vod-action vod-action-outline" type="submit"><span aria-hidden="true">⟳</span> Thử lại</button></form>
+            @if ($video->project)
+                <a class="vod-action" href="{{ route('projects.show', $video->project) }}">Mở project <span aria-hidden="true">↗</span></a>
             @endif
         </div>
     </div>
@@ -45,6 +43,5 @@
         @if ($video->clips->count() > 8)
             <details class="clip-more"><summary>Xem thêm {{ $video->clips->count() - 8 }} clip</summary><div class="clip-tiles">@foreach ($video->clips->slice(8) as $clip)@include('partials.clip-card', ['clip' => $clip, 'videoName' => $video->original_name])@endforeach</div></details>
         @endif
-        @if ($video->status === 'error')<p class="field-help">Các clip từ lần trước vẫn được giữ; lần thử lại có thể tạo thêm clip trùng.</p>@endif
     @endif
 </article>
