@@ -7,6 +7,9 @@ services:
       - "8000:8000"
     environment:
       APP_ENV: local
+      # php artisan serve is single-process by default; with one process a slow
+      # request (e.g. FFmpeg thumbnail) blocks video previews and other pages.
+      PHP_CLI_SERVER_WORKERS: 4
       APP_DEBUG: "true"
       DB_CONNECTION: mysql
       DB_HOST: mysql

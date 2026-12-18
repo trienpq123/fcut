@@ -113,7 +113,7 @@
 
     <section class="nle-panel nle-preview" aria-label="Trình phát">
         <div class="nle-panel-head"><span>Trình phát — <b data-preview-title>chưa chọn</b></span><button type="button" class="nle-ratio" data-ratio title="Đổi khung xem trước">16:9</button></div>
-        <div class="nle-stage" data-stage><video playsinline data-player></video><p class="nle-stage-empty" data-stage-empty>Chọn một pha hoặc video gốc để xem trước, hoặc bấm ▶ để phát timeline.</p></div>
+        <div class="nle-stage" data-stage><video playsinline preload="auto" data-player></video><p class="nle-stage-empty" data-stage-empty>Chọn một pha hoặc video gốc để xem trước, hoặc bấm ▶ để phát timeline.</p></div>
         <div class="nle-transport">
             <span class="nle-time" data-time>00:00.00 / 00:00.00</span>
             <div class="nle-transport-buttons"><button type="button" data-step="-1" aria-label="Lùi 1 khung hình">−1f</button><button type="button" class="nle-play" data-play aria-label="Phát/tạm dừng">▶</button><button type="button" data-step="1" aria-label="Tiến 1 khung hình">+1f</button></div>
@@ -242,7 +242,7 @@ function render(){
         el.className='nle-item'+(item.type==='video'?' is-source':'')+(item.type==='clip'&&HOT.includes(itemData(item).label)?' is-hot':'')+(selectedItem===index?' is-selected':'');
         el.style.width=`${Math.max(64,(seconds??VIDEO_PLACEHOLDER_SECONDS)*PX_PER_SECOND)}px`;el.draggable=true;el.tabIndex=0;el.dataset.index=index;
         const b=document.createElement('b');b.textContent=itemTitle(item);const s=document.createElement('small');s.textContent=seconds===null?'chưa cắt':`${seconds.toFixed(1)}s`;el.append(b,s);
-        el.addEventListener('click',()=>{selectedItem=index;render();showItem(item,`Timeline ${index+1}/${timeline.length}`)});
+        el.addEventListener('click',()=>{selectedItem=index;playIndex=-1;render();showItem(item,`Pha ${index+1}/${timeline.length} trên timeline`)});
         el.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',`move:${index}`);e.dataTransfer.effectAllowed='move'});
         track.append(el);
     });
@@ -284,6 +284,7 @@ function progressPercent(p){
     if(p.stage==='scan'&&Number(p.total_seconds)>0)return Math.min(80,Math.round(80*Number(p.scanned_seconds)/Number(p.total_seconds)));
     if(p.stage==='confirm')return 80+Math.round(15*(Number(p.candidates_done)||0)/Math.max(1,Number(p.candidates_total)||0));
     if(p.stage==='cut')return 95;
+    if(p.stage==='thumbs')return 96+Math.round(3*(Number(p.thumbs_done)||0)/Math.max(1,Number(p.thumbs_total)||0));
     return null;
 }
 function progressText(data){
@@ -293,6 +294,7 @@ function progressText(data){
     if(p.stage==='scan')return `đang quét ${fmt(p.scanned_seconds).slice(0,5)}${Number(p.total_seconds)>0?` / ${fmt(p.total_seconds).slice(0,5)}`:''}`;
     if(p.stage==='confirm')return `đang xác minh ${p.candidates_done||0}/${p.candidates_total||0} ứng viên`;
     if(p.stage==='cut')return 'đang cắt clip';
+    if(p.stage==='thumbs')return `đang tạo ảnh xem trước ${p.thumbs_done||0}/${p.thumbs_total||0}`;
     return 'đang chuẩn bị video';
 }
 async function pollProgress(element){
