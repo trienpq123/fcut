@@ -11,6 +11,8 @@
 
 ## Laravel: chọn layer theo nhu cầu
 
+- Không thêm `declare(strict_types=1);` vào các tệp PHP mới hoặc khi sửa code. Không sửa hàng loạt tệp ngoài phạm vi task chỉ để loại bỏ khai báo đã có.
+
 Theo cách tổ chức của Laravel (MVC), giữ controller tập trung vào HTTP: nhận yêu cầu đã được xác thực, gọi phần xử lý cần thiết và trả response. Model thể hiện dữ liệu, quan hệ và các scope hợp lý. View tập trung hiển thị.
 
 - Việc đọc/ghi đơn giản, ngắn và chỉ dùng một nơi có thể dùng Eloquent trực tiếp; không bắt buộc đi qua service và repository.
