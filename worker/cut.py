@@ -24,8 +24,8 @@ MERGE_GAP_SECONDS = 3.0
 # Phase1-Bo-Sung-Rule: a single clip should be 5-30s; report, do not force.
 CLIP_MIN_SECONDS = 5.0
 CLIP_MAX_SECONDS = 30.0
-# Clip-worthiness ranks combined signals (see event_tier).  Single-signal
-# candidates (only an icon, only a sound, a knock line) never create a clip.
+# Clip-worthiness ranks combined signals (see event_tier).  Icon-only kills
+# become review clips; sound-only or knock-only candidates never create a clip.
 TIER_ORDER = {"confirmed": 0, "likely": 1, "review": 2}
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
@@ -152,14 +152,18 @@ def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) ->
     - confirmed: detector đã thấy >= 2/3 tín hiệu (rule D1), gồm cả cặp
       không phụ thuộc ngôn ngữ: tiếng headshot + số damage đỏ >= 100.
     - likely: kill feed OCR đọc được trên >= 2/3 frame (D7) hoặc kèm số damage đỏ.
-    - review: kill feed OCR chỉ đọc được 1 frame.
-    - None: chỉ có một tín hiệu (vd. chỉ icon hạ gục, chỉ tiếng) hoặc Knock -> không cắt.
+    - review: kill feed OCR chỉ đọc được 1 frame, hoặc chỉ thấy icon hạ gục
+      (chủ dự án chốt 2026-12-18: icon không phụ thuộc ngôn ngữ nên vẫn cắt,
+      nhưng gắn nhãn cần review vì chưa đủ 2/3 tín hiệu).
+    - None: Knock, hoặc chỉ có tiếng/không có kill feed lẫn icon -> không cắt.
     """
     name = str(event.get("event", ""))
     if status == "confirmed" and name != "Knock":
         return "confirmed"
-    if name == "Knock" or "ocr" not in evidence:
+    if name == "Knock":
         return None
+    if "ocr" not in evidence:
+        return "review" if "kill_icon" in evidence else None
     frames = event.get("signals", {}).get("ocr", {}).get("frames", [])
     ocr_frames = sum(1 for frame in frames if name in frame.get("labels", []))
     if ocr_frames >= 2 or "damage_red_candidate" in event.get("hints", []):
@@ -366,9 +370,9 @@ def build_manifest(
         "target_resolution": [OUTPUT_WIDTH, OUTPUT_HEIGHT],
         "content_crop": crop.rstrip(",") or None,
         "selection_rule": (
-            "Chỉ cắt event có kill feed OCR (hoặc confirmed 2/3); "
-            "tier confirmed > likely (OCR >= 2/3 frame hoặc kèm số đỏ) > review (OCR 1 frame). "
-            "Candidate chỉ có một tín hiệu (chỉ icon hạ gục, chỉ tiếng) hoặc Knock không tạo clip."
+            "Cắt event confirmed 2/3, có kill feed OCR, hoặc chỉ có icon hạ gục (tier review); "
+            "tier confirmed > likely (OCR >= 2/3 frame hoặc kèm số đỏ) > review (OCR 1 frame hoặc chỉ icon). "
+            "Candidate chỉ có tiếng hoặc Knock không tạo clip."
         ),
         "skipped_events": skipped,
         "clips": clips,

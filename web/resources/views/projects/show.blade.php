@@ -69,9 +69,9 @@
                     @php($busy = in_array($video->status, ['queued', 'processing'], true))
                     <li class="nle-video" data-video-row="{{ $video->id }}">
                         <div class="nle-video-head"><strong title="{{ $video->original_name }}">{{ $video->original_name }}</strong><span class="status-pill status-pill-{{ $video->status === 'uploaded' ? 'no_events' : $video->status }}" @if ($busy) data-progress-label @endif>{{ $statusLabels[$video->status] ?? $video->status }}</span></div>
-                        <small @if ($busy) data-progress-text @endif>{{ $video->created_at->format('d/m/Y H:i') }}@if ($video->status === 'completed') · {{ $video->clips_count }} pha @elseif ($video->status === 'no_events') · không quan sát được pha đủ tín hiệu @endif</small>
+                        <small @if ($busy) data-progress-text @endif>{{ $video->created_at->format('d/m/Y H:i') }}@if ($video->status === 'completed') · {{ $video->clips_count }} pha @endif</small>
                         @if ($busy)<div class="progress-track" aria-hidden="true"><span data-progress-bar></span></div><span hidden data-progress-url="{{ route('vods.progress', $video) }}"></span>@endif
-                        @if ($video->status === 'error')<p class="vod-sub-error" title="{{ $video->error_message }}">{{ $video->error_message }}</p>@endif
+                        @if ($video->status === 'error')<p class="vod-sub-error" title="{{ $video->error_message }}">{{ $video->error_message }}</p>@elseif ($video->status === 'no_events')<p class="nle-note">{{ $video->error_message ?: 'Không quan sát được pha đủ tín hiệu.' }}</p>@endif
                         <div class="nle-video-actions">
                             <button type="button" class="vod-action vod-action-outline" data-preview-video="{{ $video->id }}">▶ Xem</button>
                             <button type="button" class="vod-action vod-action-outline" data-add-video="{{ $video->id }}">＋ Timeline</button>
@@ -291,7 +291,7 @@ function progressText(data){
     const p=data.progress;if(!p)return 'đang cắt (chưa có thông tin tiến độ)';
     if(p.stage==='audio')return 'đang đọc audio';
     if(p.stage==='scan')return `đang quét ${fmt(p.scanned_seconds).slice(0,5)}${Number(p.total_seconds)>0?` / ${fmt(p.total_seconds).slice(0,5)}`:''}`;
-    if(p.stage==='confirm')return `đang xác minh ${p.candidates_done||0}/${p.candidates_total||0} pha`;
+    if(p.stage==='confirm')return `đang xác minh ${p.candidates_done||0}/${p.candidates_total||0} ứng viên`;
     if(p.stage==='cut')return 'đang cắt clip';
     return 'đang chuẩn bị video';
 }

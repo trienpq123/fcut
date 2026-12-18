@@ -150,3 +150,4 @@ html[data-theme="dark"] .redesign-page { --paper:#191b17; --panel:#252820; --ink
 .export-kind { color:var(--accent); font-size:.66rem; font-weight:800; letter-spacing:.06em; }.export-foot { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:6px; }
 .export-error { margin:4px 0 0; color:#c0392b; font-size:.74rem; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .site-button:disabled { opacity:.45; cursor:not-allowed; }
+.nle-note { margin:0; color:var(--muted); font-size:.72rem; }
