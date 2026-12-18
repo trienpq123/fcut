@@ -31,7 +31,7 @@ final class ProjectController extends Controller
                 ->with('video:id,original_name')
                 ->orderBy('video_id')
                 ->orderBy('start_seconds')
-                ->get(['id', 'video_id', 'label', 'start_seconds', 'end_seconds']),
+                ->get(['id', 'video_id', 'label', 'start_seconds', 'end_seconds', 'review_required']),
         ]);
     }
 

@@ -40,9 +40,10 @@
         <span hidden data-progress-url="{{ route('vods.progress', $video) }}"></span>
     @endif
     @if ($video->clips->isNotEmpty())
-        <div class="clip-chips">@foreach ($video->clips->take(10) as $clip)@include('partials.clip-chip', ['clip' => $clip])@endforeach</div>
-        @if ($video->clips->count() > 10)
-            <details class="clip-more"><summary>Xem thêm {{ $video->clips->count() - 10 }} clip</summary><div class="clip-chips">@foreach ($video->clips->slice(10) as $clip)@include('partials.clip-chip', ['clip' => $clip])@endforeach</div></details>
+        <p class="clip-hint">Candidate cần review — bấm <b>▶</b> để xem nhanh, bấm mốc thời gian để <b>Review</b>, bấm <b>＋ Ghép</b> để đưa vào highlight.</p>
+        <div class="clip-tiles">@foreach ($video->clips->take(8) as $clip)@include('partials.clip-card', ['clip' => $clip, 'videoName' => $video->original_name])@endforeach</div>
+        @if ($video->clips->count() > 8)
+            <details class="clip-more"><summary>Xem thêm {{ $video->clips->count() - 8 }} clip</summary><div class="clip-tiles">@foreach ($video->clips->slice(8) as $clip)@include('partials.clip-card', ['clip' => $clip, 'videoName' => $video->original_name])@endforeach</div></details>
         @endif
         @if ($video->status === 'error')<p class="field-help">Các clip từ lần trước vẫn được giữ; lần thử lại có thể tạo thêm clip trùng.</p>@endif
     @endif
