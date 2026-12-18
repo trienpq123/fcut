@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\ProjectRequest;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\View\View;
+
+final class ProjectController extends Controller
+{
+    public function index(Request $request): View
+    {
+        return view('projects.index', ['projects' => $request->user()->projects()->latest()->get()]);
+    }
+
+    public function store(ProjectRequest $request): RedirectResponse
+    {
+        $project = $request->user()->projects()->create($request->validated());
+
+        return redirect()->route('projects.show', $project)->with('status', 'Đã tạo project.');
+    }
+
+    public function show(Request $request, int $project): View
+    {
+        return view('projects.show', ['project' => $request->user()->projects()->findOrFail($project)]);
+    }
+
+    public function update(ProjectRequest $request, int $project): RedirectResponse
+    {
+        $ownedProject = $request->user()->projects()->findOrFail($project);
+        $ownedProject->update($request->validated());
+
+        return redirect()->route('projects.show', $ownedProject)->with('status', 'Đã đổi tên project.');
+    }
+}
