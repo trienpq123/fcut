@@ -10,26 +10,95 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 
-EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
-    ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
+def strip_accents(text: str) -> str:
+    """Bỏ dấu để từ khóa nhiều ngôn ngữ khớp với output OCR tiếng Anh."""
+    text = text.replace("Đ", "D").replace("đ", "d")
+    return "".join(
+        char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)
+    )
+
+
+def load_killfeed_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """Đọc từ khóa kill feed nhiều ngôn ngữ từ JSON (FCUT_KILLFEED_TERMS ghi đè)."""
+    path = Path(
+        os.environ.get("FCUT_KILLFEED_TERMS")
+        or Path(__file__).with_name("killfeed_terms.json")
+    )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Không đọc được file từ khóa kill feed {path}: {exc}") from exc
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    for label, phrases in data.items():
+        if label.startswith("_") or not isinstance(phrases, list):
+            continue
+        for phrase in phrases:
+            words = strip_accents(str(phrase)).upper().split()
+            if words:
+                body = r"\s*".join(re.escape(word) for word in words)
+                patterns.append((label, re.compile(rf"\b{body}\b")))
+    return tuple(patterns)
+
+
+EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = load_killfeed_patterns() + (
     # Some landscape HUDs expose the downed phase as kill-feed text rather
     # than the centered icon.  Keep this as a knock candidate only; it must
     # never promote a kill/headshot or receive a score by itself.
     # OCR may insert a few glyphs in the weapon/marker text (for example
     # ``knockgittown``); keep this permissive but require both anchors.
     ("Knock", re.compile(r"\bKNOCK\w{0,8}DOWN\b")),
-    ("Double", re.compile(r"\bDOUBLE\b")),
-    ("Triple", re.compile(r"\bTRIPLE\b")),
-    ("Quadra", re.compile(r"\bQUADRA\b")),
 )
 OCR_DEDUPLICATION_SECONDS = 1.5
-OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
+# Rule D7: OCR at t-0.1s, t and t+0.1s (not just adjacent 60fps frames, which
+# share the same blur/compression artefact).
+OCR_NEIGHBOUR_SECONDS = 0.1
+# Gameplay-area detection for VODs with black bars or streamer overlay text.
+CONTENT_SAMPLE_FRAMES = 12
+CONTENT_BRIGHTNESS = 20
+CONTENT_FILL_RATIO = 0.6
+CONTENT_MIN_RATIO = 0.3
+# Kill icon (white crawling figure on a yellow badge, centre-top, shown with
+# the coin reward) matched against a mask made from the owner's screenshot.
+# Language independent.  Thresholds calibrated on a small sample of
+# video_3 (720p) frames only: a strong white-figure match (>= 0.65) needs a
+# trace of yellow badge (>= 2%), a weaker one (>= 0.57) needs 5%; more than
+# 25% yellow is a yellow wall/effect, not the badge.
+KILL_ICON_TEMPLATE = Path(__file__).with_name("templates") / "kill_icon_mask.png"
+KILL_ICON_MATCH = 0.57
+KILL_ICON_STRONG_MATCH = 0.65
+KILL_ICON_YELLOW_MIN = (0.02, 0.05)  # (strong match, weak match)
+KILL_ICON_YELLOW_MAX = 0.25
+KILL_ICON_WIDTHS = (0.03, 0.08)  # icon width as a ratio of gameplay width
+KILL_ICON_SCALES = 8
+_KILL_ICON_CACHE: dict[int, list[Any]] = {}
+# A real icon appears briefly; anything matching at one spot all match long
+# is a static HUD element and is dropped.
+STATIC_ICON_MIN_HITS = 20
+STATIC_ICON_HITS_PER_MINUTE = 2.0
 AUDIO_SAMPLE_RATE = 16_000
+# Audio rules from Audio-Nhan-Dien-Headshot.xlsx (language independent):
+# energy per 0.1s; spike when > 2x the previous 0.5s; headshot = short
+# (< 0.25s) and dominated by 2500-4000 Hz; knock = low 300-800 Hz, 0.4-0.6s;
+# ignore < 300 Hz voice; last spike of a 0.5s chain; < -40 dBFS = no audio;
+# headshot needs red damage within 0.3s.
+AUDIO_WINDOW_SECONDS = 0.1
+AUDIO_HOP_SECONDS = 0.05
+AUDIO_BASELINE_SECONDS = 0.5
+AUDIO_SPIKE_RATIO = 2.0
+AUDIO_HEADSHOT_MAX_SECONDS = 0.25
+AUDIO_CHAIN_SECONDS = 0.5
+AUDIO_SILENT_DBFS = -40.0
+AUDIO_MATCH_SECONDS = 0.3
+AUDIO_BANDS = {"low": (300, 800), "mid": (1000, 2000), "high": (2500, 4000)}
+# An audio headshot candidate is only checked when the frame scan saw a red
+# damage-like hint shortly around it (sampling is 0.2s apart).
+AUDIO_RED_HINT_WINDOW = (-0.2, 0.6)
 LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
 # Long VODs are scanned as independent chunks so decoding and Tesseract can
 # use several CPU cores.  Two minutes keeps per-chunk seek overhead small
@@ -75,13 +144,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def normalise_ocr_text(text: str) -> str:
-    """Chuẩn hóa khoảng trắng để kết quả OCR ổn định khi dò từ khóa."""
-    return " ".join(text.upper().split())
+    """Chuẩn hóa hoa thường, dấu và khoảng trắng để dò từ khóa ổn định."""
+    return " ".join(strip_accents(text).upper().split())
 
 
 def find_events(text: str) -> list[str]:
     """Trả các nhãn sự kiện có mặt nguyên văn trong một kết quả OCR."""
-    return [label for label, pattern in EVENT_PATTERNS if pattern.search(text)]
+    # Several phrases (languages) may map to one label; keep each label once.
+    return list(dict.fromkeys(label for label, pattern in EVENT_PATTERNS if pattern.search(text)))
 
 
 def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
@@ -233,66 +303,138 @@ def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
     }
 
 
-def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
-    """Tìm cụm biểu tượng gục tương đối ở vùng giữa-phía trên.
+def kill_icon_templates(cv2: Any, width: int) -> list[Any]:
+    """Mẫu hình người trắng của icon hạ gục, scale theo chiều rộng gameplay."""
+    if width not in _KILL_ICON_CACHE:
+        base = cv2.imread(str(KILL_ICON_TEMPLATE), cv2.IMREAD_GRAYSCALE)
+        if base is None:
+            raise RuntimeError(f"Không đọc được mẫu icon: {KILL_ICON_TEMPLATE}")
+        base = base.astype("float32") / 255.0
+        low, high = KILL_ICON_WIDTHS
+        templates = []
+        for step in range(KILL_ICON_SCALES):
+            template_width = max(8, round(width * (low + (high - low) * step / (KILL_ICON_SCALES - 1))))
+            template_height = max(5, round(base.shape[0] * template_width / base.shape[1]))
+            templates.append(
+                cv2.resize(base, (template_width, template_height), interpolation=cv2.INTER_AREA)
+            )
+        _KILL_ICON_CACHE[width] = templates
+    return _KILL_ICON_CACHE[width]
 
-    Đây là heuristic hình học/màu để tạo knock candidate, không phải bộ nhận
-    dạng icon đã gán nhãn. Cần thấy cụm vàng có vùng trắng lân cận và nằm ở
-    phần giữa-phía trên của ROI; màu đỏ riêng lẻ không được dùng làm icon.
+
+def kill_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
+    """Nhận icon hạ gục (người trắng trên huy hiệu vàng) ở giữa-phía trên.
+
+    So khớp hình người trắng với mẫu ở nhiều tỉ lệ, rồi yêu cầu viền vàng
+    quanh vị trí khớp với lượng vừa phải (loại mây trắng, tường vàng).
     """
     height, width = frame.shape[:2]
-    top, bottom = int(height * 0.05), int(height * 0.30)
-    left, right = int(width * 0.25), int(width * 0.75)
-    roi = frame[top:bottom, left:right]
+    left = int(width * 0.25)
+    roi = frame[0 : int(height * 0.45), left : int(width * 0.75)]
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    yellow = (
-        (hsv[:, :, 0] >= 15)
-        & (hsv[:, :, 0] <= 40)
-        & (hsv[:, :, 1] >= 100)
-        & (hsv[:, :, 2] >= 120)
-    ).astype("uint8")
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(yellow, 8)
-    candidates: list[dict[str, Any]] = []
-    roi_area = max(1, roi.shape[0] * roi.shape[1])
-    roi_width = max(1, roi.shape[1])
-    roi_height = max(1, roi.shape[0])
-    for index in range(1, count):
-        x, y, box_width, box_height, area = stats[index]
-        area_ratio = area / roi_area
-        width_ratio = box_width / roi_width
-        height_ratio = box_height / roi_height
-        if not (
-            0.002 <= area_ratio <= 0.03
-            and 0.025 <= width_ratio <= 0.10
-            and 0.08 <= height_ratio <= 0.35
-            and 0.30 <= x / roi_width <= 0.70
-            and 0.10 <= y / roi_height <= 0.70
-        ):
+    white = ((hsv[:, :, 1] < 70) & (hsv[:, :, 2] > 190)).astype("float32")
+    best_score, best = 0.0, None
+    for template in kill_icon_templates(cv2, width):
+        template_height, template_width = template.shape[:2]
+        if template_height >= roi.shape[0] or template_width >= roi.shape[1]:
             continue
-        pad_x = max(1, int(box_width * 1.4))
-        pad_y = max(1, int(box_height * 1.4))
-        near = hsv[
-            max(0, y - pad_y) : min(hsv.shape[0], y + box_height + pad_y),
-            max(0, x - pad_x) : min(hsv.shape[1], x + box_width + pad_x),
-        ]
-        white_pixels = int(((near[:, :, 1] <= 90) & (near[:, :, 2] >= 170)).sum())
-        white_ratio = white_pixels / max(1, near.shape[0] * near.shape[1])
-        candidates.append(
-            {
-                "x_ratio": round((left + x) / width, 4),
-                "y_ratio": round((top + y) / height, 4),
-                "yellow_area": int(area),
-                "yellow_area_ratio": round(area_ratio, 5),
-                "white_nearby_ratio": round(white_ratio, 5),
-            }
+        _, score, _, (x, y) = cv2.minMaxLoc(
+            cv2.matchTemplate(white, template, cv2.TM_CCOEFF_NORMED)
         )
-    best = max(candidates, key=lambda item: item["white_nearby_ratio"], default=None)
-    observed = best is not None and best["white_nearby_ratio"] >= 0.08
+        if score > best_score:
+            best_score, best = float(score), (x, y, template_width, template_height)
+    if best is None:
+        return {"observed": False, "score": 0.0}
+    x, y, template_width, template_height = best
+    pad_x, pad_y = int(template_width * 0.4), int(template_height * 0.6)
+    box = hsv[
+        max(0, y - pad_y) : y + template_height + pad_y,
+        max(0, x - pad_x) : x + template_width + pad_x,
+    ]
+    yellow = (
+        (box[:, :, 0] >= 15) & (box[:, :, 0] <= 40) & (box[:, :, 1] >= 100) & (box[:, :, 2] >= 120)
+    )
+    yellow_ratio = float(yellow.mean()) if yellow.size else 0.0
+    yellow_min = KILL_ICON_YELLOW_MIN[0 if best_score >= KILL_ICON_STRONG_MATCH else 1]
     return {
-        "observed": observed,
-        "candidate": best,
-        "method": "heuristic cụm vàng + vùng trắng tương đối; chưa phải classifier icon",
+        "observed": best_score >= KILL_ICON_MATCH
+        and yellow_min <= yellow_ratio <= KILL_ICON_YELLOW_MAX,
+        "score": round(best_score, 3),
+        "yellow_ratio": round(yellow_ratio, 3),
+        "x_ratio": round((left + x + template_width / 2) / width, 4),
+        "y_ratio": round((y + template_height / 2) / height, 4),
     }
+
+
+def longest_run(mask: Any) -> tuple[int, int] | None:
+    """Trả [start, end) của đoạn True dài nhất."""
+    best: tuple[int, int] | None = None
+    start: int | None = None
+    for index, value in enumerate(list(mask) + [False]):
+        if value and start is None:
+            start = index
+        elif not value and start is not None:
+            if best is None or index - start > best[1] - best[0]:
+                best = (start, index)
+            start = None
+    return best
+
+
+def detect_content_box(
+    video: str, cv2: Any, total_frames: int
+) -> tuple[int, int, int, int] | None:
+    """Tìm vùng gameplay (x, y, w, h) khi VOD có viền đen/overlay chữ.
+
+    Lấy trung vị độ phủ pixel sáng của từng hàng/cột trên nhiều frame rải đều;
+    hàng chữ overlay trên nền đen chỉ phủ thưa nên bị loại.  Trả None nếu
+    gameplay đã chiếm gần trọn khung hoặc kết quả bất thường.
+    """
+    import numpy as np
+
+    capture = cv2.VideoCapture(video)
+    masks: list[Any] = []
+    try:
+        indexes = (
+            [int(total_frames * (i + 0.5) / CONTENT_SAMPLE_FRAMES) for i in range(CONTENT_SAMPLE_FRAMES)]
+            if total_frames > 0
+            else [0]
+        )
+        for index in indexes:
+            if index > 0:
+                capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if ok:
+                masks.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) > CONTENT_BRIGHTNESS)
+    finally:
+        capture.release()
+    if not masks:
+        return None
+    height, width = masks[0].shape
+    rows = longest_run(np.median(np.stack([m.mean(axis=1) for m in masks]), axis=0) >= CONTENT_FILL_RATIO)
+    if rows is None:
+        return None
+    top, bottom = rows
+    cols = longest_run(
+        np.median(np.stack([m[top:bottom].mean(axis=0) for m in masks]), axis=0) >= CONTENT_FILL_RATIO
+    )
+    if cols is None:
+        return None
+    left, right = cols
+    # Even offsets/sizes keep FFmpeg's yuv420p crop valid.
+    x, y = left - left % 2, top - top % 2
+    w, h = (right - x) - (right - x) % 2, (bottom - y) - (bottom - y) % 2
+    if w < width * CONTENT_MIN_RATIO or h < height * CONTENT_MIN_RATIO:
+        return None
+    if w >= width * 0.98 and h >= height * 0.98:
+        return None
+    return x, y, w, h
+
+
+def crop_content(frame: Any, box: tuple[int, int, int, int] | None) -> Any:
+    if box is None:
+        return frame
+    x, y, w, h = box
+    return frame[y : y + h, x : x + w]
 
 
 def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
@@ -328,40 +470,102 @@ def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
     return samples, None
 
 
-def audio_transient(
-    samples: Any | None,
-    timestamp: float,
-) -> dict[str, Any]:
-    """Đo đỉnh năng lượng để tham khảo, không coi đó là tiếng headshot."""
-    if samples is None:
-        return {"available": False, "observed": False}
+def audio_spikes(samples: Any | None) -> tuple[list[dict[str, Any]], str | None]:
+    """Tìm và phân loại spike âm thanh theo rule trong tài liệu audio.
 
+    Không phụ thuộc ngôn ngữ game.  Ngưỡng lấy từ tài liệu Phase 1, chưa được
+    đo trên VOD thật; đây là tín hiệu phụ, chỉ tính khi khớp damage đỏ.
+    """
+    if samples is None:
+        return [], None
     import numpy as np
 
-    center = int(timestamp * AUDIO_SAMPLE_RATE)
-    short_radius = int(0.12 * AUDIO_SAMPLE_RATE)
-    local_radius = int(1.0 * AUDIO_SAMPLE_RATE)
-    start = max(0, center - short_radius)
-    end = min(samples.size, center + short_radius)
-    local_start = max(0, center - local_radius)
-    local_end = min(samples.size, center + local_radius)
-    short = samples[start:end].astype(np.float32)
-    local = samples[local_start:local_end].astype(np.float32)
-    if short.size == 0 or local.size == 0:
-        return {"available": True, "observed": False, "reason": "Ngoài phạm vi audio"}
+    signal = samples.astype(np.float32) / 32768.0
+    dbfs = 20 * np.log10(float(np.sqrt(np.mean(signal * signal))) + 1e-12)
+    if dbfs < AUDIO_SILENT_DBFS:
+        return [], f"Audio quá nhỏ ({dbfs:.1f} dBFS < {AUDIO_SILENT_DBFS:.0f}); chỉ dùng hình ảnh"
+    window = int(AUDIO_WINDOW_SECONDS * AUDIO_SAMPLE_RATE)
+    hop = int(AUDIO_HOP_SECONDS * AUDIO_SAMPLE_RATE)
+    count = (signal.size - window) // hop + 1
+    if count <= 1:
+        return [], None
+    freqs = np.fft.rfftfreq(window, 1 / AUDIO_SAMPLE_RATE)
+    masks = {"total": freqs >= 300}
+    masks.update({name: (freqs >= lo) & (freqs <= hi) for name, (lo, hi) in AUDIO_BANDS.items()})
+    energy = {name: np.empty(count, dtype=np.float32) for name in masks}
+    hann = np.hanning(window).astype(np.float32)
+    offsets = np.arange(window)
+    for block in range(0, count, 4096):
+        rows = np.arange(block, min(count, block + 4096))
+        frames = signal[rows[:, None] * hop + offsets] * hann
+        spectrum = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+        for name, mask in masks.items():
+            energy[name][rows] = spectrum[:, mask].sum(axis=1)
+    total = energy["total"]
+    lookback = int(AUDIO_BASELINE_SECONDS / AUDIO_HOP_SECONDS)
+    cumulative = np.concatenate(([0.0], np.cumsum(total, dtype=np.float64)))
+    floor = float(np.median(total))
+    spikes: list[dict[str, Any]] = []
+    index = lookback
+    while index < count:
+        baseline = (cumulative[index] - cumulative[index - lookback]) / lookback
+        if not (baseline > 0 and total[index] > AUDIO_SPIKE_RATIO * baseline and total[index] > floor):
+            index += 1
+            continue
+        end = index
+        while end < count and total[end] > AUDIO_SPIKE_RATIO * baseline:
+            end += 1
+        peak = index + int(np.argmax(total[index:end]))
+        duration = (end - index) * AUDIO_HOP_SECONDS + (AUDIO_WINDOW_SECONDS - AUDIO_HOP_SECONDS)
+        shares = {name: float(energy[name][peak] / max(total[peak], 1e-12)) for name in AUDIO_BANDS}
+        dominant = max(shares, key=shares.__getitem__)
+        if dominant == "high" and duration <= AUDIO_HEADSHOT_MAX_SECONDS + AUDIO_HOP_SECONDS:
+            kind = "headshot"
+        elif dominant == "low" and 0.35 <= duration <= 0.7:
+            kind = "knock"
+        else:
+            kind = "other"
+        spikes.append(
+            {
+                "time": round((peak * hop + window / 2) / AUDIO_SAMPLE_RATE, 3),
+                "class": kind,
+                "duration_seconds": round(duration, 3),
+                "ratio": round(float(total[peak] / baseline), 2),
+                "band_share": {name: round(value, 3) for name, value in shares.items()},
+            }
+        )
+        index = end
+    # Rapid fire: keep only the last headshot-like spike of each 0.5s chain.
+    kept: list[dict[str, Any]] = []
+    for spike in spikes:
+        if (
+            spike["class"] == "headshot"
+            and kept
+            and kept[-1]["class"] == "headshot"
+            and spike["time"] - kept[-1]["time"] < AUDIO_CHAIN_SECONDS
+        ):
+            kept[-1] = spike
+        else:
+            kept.append(spike)
+    return kept, None
 
-    short_rms = float(np.sqrt(np.mean(short * short)))
-    local_rms = float(np.sqrt(np.mean(local * local)))
-    ratio = short_rms / max(local_rms, 1.0)
+
+def audio_evidence(
+    spikes: list[dict[str, Any]], available: bool, timestamp: float, event: str
+) -> dict[str, Any]:
+    """Tín hiệu audio cho 2/3: có spike headshot trong ±0.3s quanh mốc."""
+    if not available:
+        return {"available": False, "observed": False}
+    nearby = [s for s in spikes if abs(s["time"] - timestamp) <= AUDIO_MATCH_SECONDS]
+    headshot = [s for s in nearby if s["class"] == "headshot"]
     return {
         "available": True,
-        "observed": False,
-        "short_rms": round(short_rms, 1),
-        "local_rms": round(local_rms, 1),
-        "peak_ratio": round(ratio, 3),
+        "observed": bool(headshot) and event != "Knock",
+        "spikes": nearby,
+        "match_seconds": AUDIO_MATCH_SECONDS,
         "method": (
-            "transient năng lượng proxy; không tính vào 2/3 vì chưa có "
-            "classifier tiếng headshot"
+            "spike năng lượng > 2x so với 0.5s trước, ngắn <= 0.25s, trội dải "
+            "2500-4000 Hz (rule tài liệu audio); ngưỡng chưa đo trên VOD thật"
         ),
     }
 
@@ -369,18 +573,20 @@ def audio_transient(
 def read_neighbour_frames(
     video_path: Path,
     frame_index: int,
+    neighbour_step: int,
+    content_box: tuple[int, int, int, int] | None,
 ) -> list[tuple[int, Any]]:
     import cv2
 
     capture = cv2.VideoCapture(str(video_path))
     frames: list[tuple[int, Any]] = []
     try:
-        for offset in OCR_NEIGHBOUR_FRAMES:
+        for offset in (-neighbour_step, 0, neighbour_step):
             index = max(0, frame_index + offset)
             capture.set(cv2.CAP_PROP_POS_FRAMES, index)
             ok, frame = capture.read()
             if ok:
-                frames.append((index, frame))
+                frames.append((index, crop_content(frame, content_box)))
     finally:
         capture.release()
     return frames
@@ -394,11 +600,13 @@ def confirm_candidate(
     audio: dict[str, Any],
     layout: str,
     metrics: dict[str, float],
+    neighbour_step: int,
+    content_box: tuple[int, int, int, int] | None,
 ) -> dict[str, Any]:
-    frames = read_neighbour_frames(video_path, candidate["frame"])
+    frames = read_neighbour_frames(video_path, candidate["frame"], neighbour_step, content_box)
     ocr_frames: list[dict[str, Any]] = []
     damage_signals: list[dict[str, Any]] = []
-    knock_icons: list[dict[str, Any]] = []
+    kill_icons: list[dict[str, Any]] = []
     for index, frame in frames:
         if index == candidate["frame"] and "scan_ocr" in candidate:
             labels, text = candidate["scan_ocr"]
@@ -409,7 +617,7 @@ def confirm_candidate(
         if damage is None:
             damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract)
         damage_signals.append({"frame": index, **damage})
-        knock_icons.append({"frame": index, **knock_icon_signal(frame, cv2)})
+        kill_icons.append({"frame": index, **kill_icon_signal(frame, cv2)})
 
     ocr_observed = any(candidate["event"] in item["labels"] for item in ocr_frames)
     damage_observed = any(item["observed"] for item in damage_signals)
@@ -420,7 +628,7 @@ def confirm_candidate(
     damage_values = sorted(
         {value for item in damage_signals for value in item["damage_values"]}
     )
-    knock_observed = any(item["observed"] for item in knock_icons)
+    icon_observed = any(item["observed"] for item in kill_icons)
     damage_candidate = any(
         item["candidate_observed"] or item["visual_hint"] for item in damage_signals
     )
@@ -439,28 +647,36 @@ def confirm_candidate(
             "frames": damage_signals,
             "method": "OCR chữ số trên mask đỏ; màu đỏ đơn thuần không tính",
         },
-        "knock_icon": {
-            "observed": knock_observed,
-            "frames": knock_icons,
-            "method": "heuristic cụm vàng + vùng trắng; cần đối chiếu frame, không xác nhận headshot/kill",
+        "kill_icon": {
+            "observed": icon_observed,
+            "frames": kill_icons,
+            "method": (
+                "so khớp mẫu hình người trắng + viền vàng của icon hạ gục; không phụ thuộc "
+                "ngôn ngữ, cùng nhóm tín hiệu kill feed với OCR (không tính 2 lần)"
+            ),
         },
         "audio": audio,
     }
-    evidence = [
-        name
-        for name, signal in signals.items()
-        if name != "knock_icon" and signal.get("observed")
-    ]
+    evidence = [name for name, signal in signals.items() if signal.get("observed")]
     if candidate["event"] == "Knock":
-        # Icon + OCR number can locate a downed phase, but cannot establish
-        # headshot or kill and must not be promoted by the old 2/3 rule.
-        evidence = ["knock_icon"] if knock_observed else []
+        # A knocked-down text line cannot establish headshot or kill.
         status = "uncertain"
     else:
-        status = "confirmed" if len(evidence) >= 2 else "uncertain"
+        # Rule D1: 2 of 3 signals.  Kill-feed text and the kill icon are two
+        # readings of the same kill-feed signal, so they count once.
+        groups = (ocr_observed or icon_observed) + damage_observed + bool(audio.get("observed"))
+        status = "confirmed" if groups >= 2 else "uncertain"
     return {
         "event": candidate["event"],
-        "classification": "knock_candidate" if candidate["event"] == "Knock" else "kill_feed_candidate",
+        "classification": (
+            "knock_candidate"
+            if candidate["event"] == "Knock"
+            else "audio_candidate"
+            if candidate.get("source") == "audio"
+            else "kill_icon_candidate"
+            if candidate.get("source") == "icon"
+            else "kill_feed_candidate"
+        ),
         "status": status,
         "observed_at_seconds": round(candidate["timestamp"], 3),
         "frame": candidate["frame"],
@@ -513,9 +729,9 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
     frame_step, fps, layout = job["frame_step"], job["fps"], job["layout"]
     metrics = new_metrics()
     candidates: list[dict[str, Any]] = []
+    red_hint_times: list[float] = []
     frames_read = 0
     frame_index = start
-    frame_shape: tuple[int, int] | None = None
     capture = cv2.VideoCapture(job["video"])
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {job['video']}")
@@ -532,14 +748,14 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
             ok, frame = capture.retrieve()
             if not ok:
                 raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
-            if frame_shape is None:
-                frame_shape = frame.shape[:2]
-            # Cheap geometry/color screening first; Tesseract and OCR damage
+            frame = crop_content(frame, job["content_box"])
+            # Cheap template/colour screening first; Tesseract and OCR damage
             # are reserved for frames that can plausibly contain an event.
-            # These hints never become evidence by themselves.
-            knock_hint = knock_icon_signal(frame, cv2)
+            icon_hint = kill_icon_signal(frame, cv2)
             red_hint = red_damage_visual_hint(frame, cv2)
-            if not (knock_hint["observed"] or red_hint["observed"]):
+            if red_hint["observed"]:
+                red_hint_times.append(frame_index / fps)
+            if not (icon_hint["observed"] or red_hint["observed"]):
                 frame_index += 1
                 continue
             labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
@@ -553,19 +769,20 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
                         "scan_ocr": (labels, text),
                     }
                 )
-            # Keep a separate knock candidate when icon and an independent
-            # red-number/shape hint overlap. Both remain uncertain and never
-            # count as kill/2-of-3.
-            damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract) if knock_hint["observed"] else None
-            if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
+            # The kill icon is a language-independent kill-feed reading; it
+            # becomes a "Kill" candidate that still needs damage >= 100 or a
+            # headshot sound to be confirmed (rule D1).
+            if icon_hint["observed"]:
                 candidates.append(
                     {
-                        "event": "Knock",
+                        "event": "Kill",
+                        "source": "icon",
                         "timestamp": frame_index / fps,
                         "frame": frame_index,
                         "text": text,
                         "scan_ocr": (labels, text),
-                        "scan_damage": damage,
+                        "scan_damage": timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract),
+                        "icon_pos": (round(icon_hint["x_ratio"], 2), round(icon_hint["y_ratio"], 2)),
                     }
                 )
             frame_index += 1
@@ -575,7 +792,7 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
         "candidates": candidates,
         "frames_read": frames_read,
         "end_frame": frame_index,
-        "frame_shape": frame_shape,
+        "red_hint_times": red_hint_times,
         "metrics": metrics,
     }
 
@@ -591,6 +808,8 @@ def confirm_job(job: dict[str, Any]) -> dict[str, Any]:
         job["audio"],
         job["layout"],
         metrics,
+        job["neighbour_step"],
+        job["content_box"],
     )
     return {"event": event, "metrics": metrics}
 
@@ -636,15 +855,23 @@ def detect_events(
     emit("audio")
     audio_started = time.monotonic()
     audio_samples, audio_error = read_audio(video_path)
+    spikes, silent_note = audio_spikes(audio_samples)
+    audio_available = audio_samples is not None and silent_note is None
+    audio_error = audio_error or silent_note
+    audio_samples = None  # PCM no longer needed; free memory before scanning
     metrics["audio_seconds"] = round(time.monotonic() - audio_started, 1)
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {video_path}")
     fps = float(capture.get(cv2.CAP_PROP_FPS))
     total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    frame_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) or None
+    frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or None
     capture.release()
     if fps <= 0:
         raise RuntimeError("Không đọc được FPS của video")
+    emit("content_box")
+    content_box = detect_content_box(str(video_path), cv2, total_frames)
 
     frame_step = max(1, round(fps / sample_fps))
     total_seconds = total_frames / fps if total_frames > 0 else None
@@ -662,6 +889,7 @@ def detect_events(
         "video": str(video_path),
         "tesseract_cmd": tesseract_cmd,
         "layout": layout,
+        "content_box": content_box,
     }
     scan_jobs = [
         {**common, "start": s, "end": e, "frame_step": frame_step, "fps": fps}
@@ -669,21 +897,46 @@ def detect_events(
     ]
 
     candidates: list[dict[str, Any]] = []
+    red_hint_times: list[float] = []
     frames_read = 0
     last_frame = 0
-    frame_shape: tuple[int, int] | None = None
     scan_started = time.monotonic()
     emit("scan", scanned_seconds=0, total_seconds=total_seconds, scan_seconds=0)
     for result in run_jobs(scan_chunk, scan_jobs, workers):
         candidates.extend(result["candidates"])
+        red_hint_times.extend(result["red_hint_times"])
         frames_read += result["frames_read"]
         last_frame = max(last_frame, result["end_frame"])
-        frame_shape = frame_shape or result["frame_shape"]
         add_metrics(result["metrics"])
         emit("scan", scanned_seconds=round(last_frame / fps, 1), total_seconds=total_seconds, scan_seconds=round(time.monotonic() - scan_started, 1))
     if frames_read == 0:
         raise RuntimeError("Không đọc được frame nào từ video")
     metrics["scan_seconds"] = round(time.monotonic() - scan_started, 1)
+
+    # Language-independent candidates: a headshot-like audio spike close to a
+    # red damage-like hint.  Confirmation still needs OCR'd damage >= 100 (or
+    # kill feed text) for the 2/3 rule.
+    import bisect
+
+    red_hint_times.sort()
+    audio_candidates = 0
+    for spike in spikes:
+        if spike["class"] != "headshot":
+            continue
+        lo = bisect.bisect_left(red_hint_times, spike["time"] + AUDIO_RED_HINT_WINDOW[0])
+        if lo >= len(red_hint_times) or red_hint_times[lo] > spike["time"] + AUDIO_RED_HINT_WINDOW[1]:
+            continue
+        candidates.append(
+            {
+                "event": "Headshot",
+                "timestamp": spike["time"],
+                "frame": round(spike["time"] * fps),
+                "text": "",
+                "source": "audio",
+            }
+        )
+        audio_candidates += 1
+    candidates.sort(key=lambda item: item["timestamp"])
 
     # Deduplicate before the expensive confirmation, same rule as before.
     selected: list[dict[str, Any]] = []
@@ -699,11 +952,24 @@ def detect_events(
             continue
         selected.append(candidate)
 
+    # Drop icon candidates that keep firing at one spot: that is a static HUD
+    # element, not a transient kill icon.  Text/audio candidates are untouched.
+    icon_hits = Counter(c["icon_pos"] for c in selected if "icon_pos" in c)
+    icon_limit = max(STATIC_ICON_MIN_HITS, STATIC_ICON_HITS_PER_MINUTE * last_frame / fps / 60)
+    static_icons = {pos for pos, hits in icon_hits.items() if hits > icon_limit}
+    suppressed = sum(icon_hits[pos] for pos in static_icons)
+    selected = [
+        c for c in selected
+        if c.get("icon_pos") not in static_icons
+    ]
+    neighbour_step = max(1, round(OCR_NEIGHBOUR_SECONDS * fps))
+
     confirm_jobs = [
         {
             **common,
             "candidate": candidate,
-            "audio": audio_transient(audio_samples, candidate["timestamp"]),
+            "audio": audio_evidence(spikes, audio_available, candidate["timestamp"], candidate["event"]),
+            "neighbour_step": neighbour_step,
         }
         for candidate in selected
     ]
@@ -718,9 +984,15 @@ def detect_events(
             emit("confirm", scanned_seconds=scanned_seconds, total_seconds=total_seconds, candidates_done=len(events), candidates_total=len(selected))
             last_progress = time.monotonic()
 
-    frame_height, frame_width = frame_shape if frame_shape else (None, None)
     return events, {
-        "audio_available": audio_samples is not None,
+        "audio_available": audio_available,
+        "audio_spikes": {
+            "headshot": sum(1 for spike in spikes if spike["class"] == "headshot"),
+            "knock": sum(1 for spike in spikes if spike["class"] == "knock"),
+            "other": sum(1 for spike in spikes if spike["class"] == "other"),
+            "headshot_candidates_near_red_hint": audio_candidates,
+        },
+        "killfeed_labels": sorted({label for label, _ in EVENT_PATTERNS}),
         "audio_note": audio_error,
         "frame_width": frame_width,
         "frame_height": frame_height,
@@ -732,9 +1004,18 @@ def detect_events(
             else "portrait"
         ),
         "layout": layout,
-        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
+        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu (kill feed OCR, damage đỏ >= 100, tiếng headshot) cùng thời gian",
         "uncertain_events_kept": True,
         "workers": workers,
+        # Signal ratios (ROI, icon x/y) are relative to this gameplay box.
+        "content_box": (
+            dict(zip(("x", "y", "width", "height"), content_box)) if content_box else None
+        ),
+        "ocr_neighbour_frame_step": neighbour_step,
+        "suppressed_static_icon": {
+            "count": suppressed,
+            "positions": sorted([list(pos) for pos in static_icons]),
+        },
     }
 
 
