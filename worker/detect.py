@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,18 @@ EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Quadra", re.compile(r"\bQUADRA\b")),
 )
 OCR_DEDUPLICATION_SECONDS = 1.5
-OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
+# Rule D7: OCR at t-0.1s, t and t+0.1s (not just adjacent 60fps frames, which
+# share the same blur/compression artefact).
+OCR_NEIGHBOUR_SECONDS = 0.1
+# Gameplay-area detection for VODs with black bars or streamer overlay text.
+CONTENT_SAMPLE_FRAMES = 12
+CONTENT_BRIGHTNESS = 20
+CONTENT_FILL_RATIO = 0.6
+CONTENT_MIN_RATIO = 0.3
+# A real knock icon appears briefly; an icon-like HUD element (for example
+# the orange score box) fires at the same spot all match long.
+STATIC_ICON_MIN_HITS = 20
+STATIC_ICON_HITS_PER_MINUTE = 2.0
 AUDIO_SAMPLE_RATE = 16_000
 LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
 # Long VODs are scanned as independent chunks so decoding and Tesseract can
@@ -295,6 +307,77 @@ def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
     }
 
 
+def longest_run(mask: Any) -> tuple[int, int] | None:
+    """Trả [start, end) của đoạn True dài nhất."""
+    best: tuple[int, int] | None = None
+    start: int | None = None
+    for index, value in enumerate(list(mask) + [False]):
+        if value and start is None:
+            start = index
+        elif not value and start is not None:
+            if best is None or index - start > best[1] - best[0]:
+                best = (start, index)
+            start = None
+    return best
+
+
+def detect_content_box(
+    video: str, cv2: Any, total_frames: int
+) -> tuple[int, int, int, int] | None:
+    """Tìm vùng gameplay (x, y, w, h) khi VOD có viền đen/overlay chữ.
+
+    Lấy trung vị độ phủ pixel sáng của từng hàng/cột trên nhiều frame rải đều;
+    hàng chữ overlay trên nền đen chỉ phủ thưa nên bị loại.  Trả None nếu
+    gameplay đã chiếm gần trọn khung hoặc kết quả bất thường.
+    """
+    import numpy as np
+
+    capture = cv2.VideoCapture(video)
+    masks: list[Any] = []
+    try:
+        indexes = (
+            [int(total_frames * (i + 0.5) / CONTENT_SAMPLE_FRAMES) for i in range(CONTENT_SAMPLE_FRAMES)]
+            if total_frames > 0
+            else [0]
+        )
+        for index in indexes:
+            if index > 0:
+                capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if ok:
+                masks.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) > CONTENT_BRIGHTNESS)
+    finally:
+        capture.release()
+    if not masks:
+        return None
+    height, width = masks[0].shape
+    rows = longest_run(np.median(np.stack([m.mean(axis=1) for m in masks]), axis=0) >= CONTENT_FILL_RATIO)
+    if rows is None:
+        return None
+    top, bottom = rows
+    cols = longest_run(
+        np.median(np.stack([m[top:bottom].mean(axis=0) for m in masks]), axis=0) >= CONTENT_FILL_RATIO
+    )
+    if cols is None:
+        return None
+    left, right = cols
+    # Even offsets/sizes keep FFmpeg's yuv420p crop valid.
+    x, y = left - left % 2, top - top % 2
+    w, h = (right - x) - (right - x) % 2, (bottom - y) - (bottom - y) % 2
+    if w < width * CONTENT_MIN_RATIO or h < height * CONTENT_MIN_RATIO:
+        return None
+    if w >= width * 0.98 and h >= height * 0.98:
+        return None
+    return x, y, w, h
+
+
+def crop_content(frame: Any, box: tuple[int, int, int, int] | None) -> Any:
+    if box is None:
+        return frame
+    x, y, w, h = box
+    return frame[y : y + h, x : x + w]
+
+
 def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
     """Đọc audio thành PCM; thiếu track/ffmpeg chỉ làm tín hiệu unavailable."""
     try:
@@ -369,18 +452,20 @@ def audio_transient(
 def read_neighbour_frames(
     video_path: Path,
     frame_index: int,
+    neighbour_step: int,
+    content_box: tuple[int, int, int, int] | None,
 ) -> list[tuple[int, Any]]:
     import cv2
 
     capture = cv2.VideoCapture(str(video_path))
     frames: list[tuple[int, Any]] = []
     try:
-        for offset in OCR_NEIGHBOUR_FRAMES:
+        for offset in (-neighbour_step, 0, neighbour_step):
             index = max(0, frame_index + offset)
             capture.set(cv2.CAP_PROP_POS_FRAMES, index)
             ok, frame = capture.read()
             if ok:
-                frames.append((index, frame))
+                frames.append((index, crop_content(frame, content_box)))
     finally:
         capture.release()
     return frames
@@ -394,8 +479,10 @@ def confirm_candidate(
     audio: dict[str, Any],
     layout: str,
     metrics: dict[str, float],
+    neighbour_step: int,
+    content_box: tuple[int, int, int, int] | None,
 ) -> dict[str, Any]:
-    frames = read_neighbour_frames(video_path, candidate["frame"])
+    frames = read_neighbour_frames(video_path, candidate["frame"], neighbour_step, content_box)
     ocr_frames: list[dict[str, Any]] = []
     damage_signals: list[dict[str, Any]] = []
     knock_icons: list[dict[str, Any]] = []
@@ -515,7 +602,6 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     frames_read = 0
     frame_index = start
-    frame_shape: tuple[int, int] | None = None
     capture = cv2.VideoCapture(job["video"])
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {job['video']}")
@@ -532,8 +618,7 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
             ok, frame = capture.retrieve()
             if not ok:
                 raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
-            if frame_shape is None:
-                frame_shape = frame.shape[:2]
+            frame = crop_content(frame, job["content_box"])
             # Cheap geometry/color screening first; Tesseract and OCR damage
             # are reserved for frames that can plausibly contain an event.
             # These hints never become evidence by themselves.
@@ -566,6 +651,10 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
                         "text": text,
                         "scan_ocr": (labels, text),
                         "scan_damage": damage,
+                        "icon_pos": (
+                            round(knock_hint["candidate"]["x_ratio"], 2),
+                            round(knock_hint["candidate"]["y_ratio"], 2),
+                        ),
                     }
                 )
             frame_index += 1
@@ -575,7 +664,6 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
         "candidates": candidates,
         "frames_read": frames_read,
         "end_frame": frame_index,
-        "frame_shape": frame_shape,
         "metrics": metrics,
     }
 
@@ -591,6 +679,8 @@ def confirm_job(job: dict[str, Any]) -> dict[str, Any]:
         job["audio"],
         job["layout"],
         metrics,
+        job["neighbour_step"],
+        job["content_box"],
     )
     return {"event": event, "metrics": metrics}
 
@@ -642,9 +732,13 @@ def detect_events(
         raise RuntimeError(f"Không mở được video: {video_path}")
     fps = float(capture.get(cv2.CAP_PROP_FPS))
     total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    frame_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) or None
+    frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or None
     capture.release()
     if fps <= 0:
         raise RuntimeError("Không đọc được FPS của video")
+    emit("content_box")
+    content_box = detect_content_box(str(video_path), cv2, total_frames)
 
     frame_step = max(1, round(fps / sample_fps))
     total_seconds = total_frames / fps if total_frames > 0 else None
@@ -662,6 +756,7 @@ def detect_events(
         "video": str(video_path),
         "tesseract_cmd": tesseract_cmd,
         "layout": layout,
+        "content_box": content_box,
     }
     scan_jobs = [
         {**common, "start": s, "end": e, "frame_step": frame_step, "fps": fps}
@@ -671,14 +766,12 @@ def detect_events(
     candidates: list[dict[str, Any]] = []
     frames_read = 0
     last_frame = 0
-    frame_shape: tuple[int, int] | None = None
     scan_started = time.monotonic()
     emit("scan", scanned_seconds=0, total_seconds=total_seconds, scan_seconds=0)
     for result in run_jobs(scan_chunk, scan_jobs, workers):
         candidates.extend(result["candidates"])
         frames_read += result["frames_read"]
         last_frame = max(last_frame, result["end_frame"])
-        frame_shape = frame_shape or result["frame_shape"]
         add_metrics(result["metrics"])
         emit("scan", scanned_seconds=round(last_frame / fps, 1), total_seconds=total_seconds, scan_seconds=round(time.monotonic() - scan_started, 1))
     if frames_read == 0:
@@ -699,11 +792,24 @@ def detect_events(
             continue
         selected.append(candidate)
 
+    # Drop knock candidates that keep firing at one spot: that is a static HUD
+    # element, not a transient knock icon.  Kill-feed candidates are untouched.
+    icon_hits = Counter(c["icon_pos"] for c in selected if c["event"] == "Knock" and "icon_pos" in c)
+    icon_limit = max(STATIC_ICON_MIN_HITS, STATIC_ICON_HITS_PER_MINUTE * last_frame / fps / 60)
+    static_icons = {pos for pos, hits in icon_hits.items() if hits > icon_limit}
+    suppressed = sum(icon_hits[pos] for pos in static_icons)
+    selected = [
+        c for c in selected
+        if not (c["event"] == "Knock" and c.get("icon_pos") in static_icons)
+    ]
+    neighbour_step = max(1, round(OCR_NEIGHBOUR_SECONDS * fps))
+
     confirm_jobs = [
         {
             **common,
             "candidate": candidate,
             "audio": audio_transient(audio_samples, candidate["timestamp"]),
+            "neighbour_step": neighbour_step,
         }
         for candidate in selected
     ]
@@ -718,7 +824,6 @@ def detect_events(
             emit("confirm", scanned_seconds=scanned_seconds, total_seconds=total_seconds, candidates_done=len(events), candidates_total=len(selected))
             last_progress = time.monotonic()
 
-    frame_height, frame_width = frame_shape if frame_shape else (None, None)
     return events, {
         "audio_available": audio_samples is not None,
         "audio_note": audio_error,
@@ -735,6 +840,15 @@ def detect_events(
         "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
         "uncertain_events_kept": True,
         "workers": workers,
+        # Signal ratios (ROI, icon x/y) are relative to this gameplay box.
+        "content_box": (
+            dict(zip(("x", "y", "width", "height"), content_box)) if content_box else None
+        ),
+        "ocr_neighbour_frame_step": neighbour_step,
+        "suppressed_static_knock": {
+            "count": suppressed,
+            "positions": sorted([list(pos) for pos in static_icons]),
+        },
     }
 
 

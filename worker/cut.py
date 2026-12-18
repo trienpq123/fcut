@@ -19,7 +19,12 @@ from typing import Any
 EVENT_SCORES = {"Triple": 30.0, "Headshot": 15.0}
 PRE_SECONDS = 3.0
 POST_SECONDS = 2.0
-MERGE_GAP_SECONDS = 3.0
+# Kills of one multi-kill/clutch sequence are usually several seconds apart;
+# keep them in one clip instead of many 5-second fragments.
+MERGE_GAP_SECONDS = 5.0
+# Clip-worthiness ranks combined signals (see event_tier).  Knock-icon-only
+# candidates have no kill-feed evidence and never create a clip on their own.
+TIER_ORDER = {"confirmed": 0, "likely": 1, "review": 2}
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
 
@@ -30,6 +35,7 @@ class ScoredEvent:
     observed_at_seconds: float
     score: float | None
     status: str
+    tier: str | None
     confidence: str
     evidence: tuple[str, ...]
     source: dict[str, Any]
@@ -74,13 +80,16 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_events(path: Path) -> tuple[list[dict[str, Any]], str | None]:
+def load_events(path: Path) -> tuple[list[dict[str, Any]], str | None, dict[str, Any]]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Không đọc được events JSON {path}: {exc}") from exc
     source_video: str | None = None
+    observability: dict[str, Any] = {}
     if isinstance(payload, dict):
+        if isinstance(payload.get("observability"), dict):
+            observability = payload["observability"]
         if "video" in payload:
             if not isinstance(payload["video"], str) or not payload["video"].strip():
                 raise ValueError("trường video trong events JSON phải là đường dẫn không rỗng")
@@ -103,7 +112,7 @@ def load_events(path: Path) -> tuple[list[dict[str, Any]], str | None]:
         if timestamp < 0:
             raise ValueError(f"events[{index}] có timestamp âm")
         valid.append(event)
-    return valid, source_video
+    return valid, source_video, observability
 
 
 def paths_refer_to_same_file(video: Path, source: str, events_json: Path) -> bool:
@@ -135,6 +144,26 @@ def validate_source_video(video: Path, source: str | None, events_json: Path) ->
         )
 
 
+def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) -> str | None:
+    """Gộp nhiều tín hiệu thành mức tin cậy để chọn clip.
+
+    - confirmed: detector đã thấy >= 2/3 tín hiệu (rule D1).
+    - likely: kill feed OCR đọc được trên >= 2/3 frame (D7) hoặc kèm số damage đỏ.
+    - review: kill feed OCR chỉ đọc được 1 frame.
+    - None: không có kill feed OCR (vd. chỉ icon Knock) -> không cắt.
+    """
+    name = str(event.get("event", ""))
+    if status == "confirmed" and name != "Knock":
+        return "confirmed"
+    if name == "Knock" or "ocr" not in evidence:
+        return None
+    frames = event.get("signals", {}).get("ocr", {}).get("frames", [])
+    ocr_frames = sum(1 for frame in frames if name in frame.get("labels", []))
+    if ocr_frames >= 2 or "damage_red_candidate" in event.get("hints", []):
+        return "likely"
+    return "review"
+
+
 def score_event(event: dict[str, Any]) -> ScoredEvent:
     name = str(event.get("event", "Unknown"))
     status = str(event.get("status", "uncertain"))
@@ -149,6 +178,7 @@ def score_event(event: dict[str, Any]) -> ScoredEvent:
         observed_at_seconds=float(event["observed_at_seconds"]),
         score=score,
         status=status,
+        tier=event_tier(event, status, evidence),
         confidence=confidence,
         evidence=evidence,
         source=event,
@@ -214,10 +244,28 @@ def safe_output_dir(video: Path, requested: Path | None) -> Path:
     return requested
 
 
-def render_clip(video: Path, output: Path, group: ClipGroup) -> None:
+def content_crop_filter(observability: dict[str, Any]) -> str:
+    """Bỏ viền đen/overlay streamer theo vùng gameplay detector đã tìm."""
+    box = observability.get("content_box")
+    if not isinstance(box, dict):
+        return ""
+    try:
+        x, y, w, h = (int(box[key]) for key in ("x", "y", "width", "height"))
+    except (KeyError, TypeError, ValueError):
+        return ""
+    if w <= 0 or h <= 0 or x < 0 or y < 0:
+        return ""
+    return f"crop={w}:{h}:{x}:{y},"
+
+
+def group_tier(group: ClipGroup) -> str:
+    return min((event.tier for event in group.events if event.tier), key=TIER_ORDER.__getitem__)
+
+
+def render_clip(video: Path, output: Path, group: ClipGroup, crop: str = "") -> None:
     duration = group.end - group.start
     filter_graph = (
-        f"scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"{crop}scale={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,"
         f"pad={OUTPUT_WIDTH}:{OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
     )
     run_tool(
@@ -263,6 +311,8 @@ def build_manifest(
     clip_paths: list[Path],
     pre_seconds: float,
     post_seconds: float,
+    skipped: dict[str, int],
+    crop: str,
 ) -> dict[str, Any]:
     clips = []
     for group, path in zip(groups, clip_paths, strict=True):
@@ -279,12 +329,14 @@ def build_manifest(
                 "review_required": any(
                     event.score is None for event in group.events
                 ),
+                "tier": group_tier(group),
                 "events": [
                     {
                         "event": event.event,
                         "observed_at_seconds": event.observed_at_seconds,
                         "score": event.score,
                         "status": event.status,
+                        "tier": event.tier,
                         "confidence": event.confidence,
                         "evidence": list(event.evidence),
                     }
@@ -302,10 +354,18 @@ def build_manifest(
             "merge_when_event_gap_seconds_less_than": MERGE_GAP_SECONDS,
         },
         "target_resolution": [OUTPUT_WIDTH, OUTPUT_HEIGHT],
+        "content_crop": crop.rstrip(",") or None,
+        "selection_rule": (
+            "Chỉ cắt event có kill feed OCR (hoặc confirmed 2/3); "
+            "tier confirmed > likely (OCR >= 2/3 frame hoặc kèm số đỏ) > review (OCR 1 frame). "
+            "Candidate chỉ có icon Knock không tạo clip."
+        ),
+        "skipped_events": skipped,
         "clips": clips,
         "limitations": [
             "Không tự suy ra 1v4, thắng round, headshot hay crop an toàn từ candidate uncertain.",
-            "Scale + pad giữ toàn khung hình nhưng có thể có viền đen; chưa có tracking scope/kill feed.",
+            "Scale + pad giữ toàn vùng gameplay nhưng có thể có viền đen; chưa có tracking scope/kill feed.",
+            "Chưa nhận diện chữ kill feed tiếng Việt; VOD client tiếng Việt có thể không có clip nào.",
         ],
     }
 
@@ -317,19 +377,23 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"Không tìm thấy events JSON: {args.events_json}")
     if args.pre_seconds < 0 or args.post_seconds < 0:
         raise ValueError("--pre-seconds và --post-seconds không được âm")
-    raw_events, source_video = load_events(args.events_json)
+    raw_events, source_video, observability = load_events(args.events_json)
     validate_source_video(args.video, source_video, args.events_json)
-    events = [score_event(item) for item in raw_events]
+    scored = [score_event(item) for item in raw_events]
+    events = [event for event in scored if event.tier is not None]
+    skipped = {
+        "knock_only": sum(1 for e in scored if e.tier is None and e.event == "Knock"),
+        "no_kill_feed_ocr": sum(1 for e in scored if e.tier is None and e.event != "Knock"),
+    }
+    crop = content_crop_filter(observability)
     duration = read_duration(args.video)
     output_dir = safe_output_dir(args.video, args.output_dir)
     groups = group_intervals(events, duration, args.pre_seconds, args.post_seconds)
     clip_paths: list[Path] = []
     for index, group in enumerate(groups, start=1):
-        uncertain = any(event.confidence == "review_required" for event in group.events)
-        marker = "review" if uncertain else "heuristic"
         event_names = "-".join(sorted({event.event.lower().replace(" ", "-") for event in group.events}))
-        path = output_dir / f"clip-{index:02d}-{marker}-{event_names}.mp4"
-        render_clip(args.video, path, group)
+        path = output_dir / f"clip-{index:02d}-{group_tier(group)}-{event_names}.mp4"
+        render_clip(args.video, path, group, crop)
         clip_paths.append(path)
     manifest = build_manifest(
         args.video,
@@ -339,6 +403,8 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
         clip_paths,
         args.pre_seconds,
         args.post_seconds,
+        skipped,
+        crop,
     )
     (output_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
