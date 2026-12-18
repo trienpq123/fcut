@@ -15,7 +15,8 @@ use Symfony\Component\Process\Process;
  */
 final class VideoProcessingService
 {
-    private const PROCESS_TIMEOUT = 900;
+    private const DETECT_TIMEOUT = 19800;
+    private const CUT_TIMEOUT = 1200;
 
     public function process(Video $video): void
     {
@@ -33,7 +34,7 @@ final class VideoProcessingService
 
         $detect = $this->runProcess([
             'python3', 'worker/detect.py', $videoPath, '--sample-fps', '5',
-        ], 'Detector');
+        ], 'Detector', self::DETECT_TIMEOUT);
         $payload = json_decode($detect, true, 512, JSON_THROW_ON_ERROR);
         if (! is_array($payload) || ! array_key_exists('events', $payload) || ! is_array($payload['events'])) {
             throw new RuntimeException('Detector trả JSON không có danh sách events hợp lệ.');
@@ -55,7 +56,7 @@ final class VideoProcessingService
             'python3', 'worker/cut.py', $videoPath,
             '--events-json', $disk->path($runtimeDirectory.'/events.json'),
             '--output-dir', $outputDirectory,
-        ], 'Cắt clip');
+        ], 'Cắt clip', self::CUT_TIMEOUT);
         $manifest = json_decode($cut, true, 512, JSON_THROW_ON_ERROR);
         if (! is_array($manifest) || ! isset($manifest['clips']) || ! is_array($manifest['clips'])) {
             throw new RuntimeException('Cutter trả manifest không có danh sách clips hợp lệ.');
@@ -68,10 +69,10 @@ final class VideoProcessingService
     }
 
     /** @param list<string> $command */
-    private function runProcess(array $command, string $name): string
+    private function runProcess(array $command, string $name, int $timeout): string
     {
         $process = new Process($command, base_path());
-        $process->setTimeout(self::PROCESS_TIMEOUT);
+        $process->setTimeout($timeout);
         $process->run();
         if (! $process->isSuccessful()) {
             $diagnostic = trim($process->getErrorOutput());

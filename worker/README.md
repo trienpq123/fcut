@@ -4,6 +4,8 @@
 
 `cut.py` là worker WBS 1.2 nhận JSON events của detector, chấm điểm candidate và gọi FFmpeg để tạo clip xem lại. Hai script tách trách nhiệm: `detect.py` quan sát tín hiệu, còn `cut.py` không tự biến candidate `uncertain` thành sự kiện chắc chắn.
 
+Với VOD dài, detector vẫn lấy mẫu 5 fps, nhưng chỉ chuyển frame mẫu sang ảnh và chỉ OCR damage ở frame có gợi ý icon; audio PCM được giữ ở int16 và chỉ chuyển float cho cửa sổ đang xét. Đây là tối ưu cách xử lý, không đổi quy tắc xác nhận hay bảo đảm tốc độ/độ bao phủ; VOD dài vẫn có thể mất nhiều thời gian và audio vẫn chiếm bộ nhớ theo thời lượng. Cần so sánh mốc thực tế trước khi kết luận nhanh hơn hoặc ít bỏ sót hơn.
+
 ## Preset WBS 1.3: Giật Giật
 
 `preset.py` nhận một clip/VOD và tạo file mới bằng FFmpeg. Mặc định dùng bố cục dọc `blur`: nền mờ từ cùng video, phần gameplay chính giữ toàn bộ khung theo tỷ lệ; tương phản 1.15 (+15%), không tự zoom và không tự gán caption. WBS vẫn cho phép zoom 1.15x/caption vàng khi user chọn, nhưng zoom crop có thể che HUD ở mép; cần xem lại output trước khi dùng.

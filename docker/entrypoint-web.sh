@@ -21,7 +21,7 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-su -s /bin/sh app -c 'exec php artisan queue:work redis --queue=default,highlights --sleep=1 --tries=1 --timeout=900' &
+su -s /bin/sh app -c 'exec php artisan queue:work redis --queue=default,highlights --sleep=1 --tries=1 --timeout=21600' &
 queue_pid=$!
 su -s /bin/sh app -c 'exec php artisan serve --host=0.0.0.0 --port=8000' &
 web_pid=$!

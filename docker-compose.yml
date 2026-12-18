@@ -20,7 +20,7 @@ services:
       REDIS_CLIENT: phpredis
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_QUEUE_RETRY_AFTER: 960
+      REDIS_QUEUE_RETRY_AFTER: 22200
     depends_on:
       mysql:
         condition: service_healthy
