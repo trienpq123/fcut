@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ def parse_args() -> argparse.Namespace:
         description="Detect kill-feed bằng OCR, damage đỏ và tín hiệu audio."
     )
     parser.add_argument("video", type=Path, help="Đường dẫn video đầu vào")
+    parser.add_argument("--progress", action="store_true", help="Ghi tiến độ JSON trên stderr")
     parser.add_argument(
         "--sample-fps",
         type=float,
@@ -376,17 +378,22 @@ def confirm_candidate(
     cv2: Any,
     audio_samples: Any | None,
     layout: str,
+    metrics: dict[str, float],
 ) -> dict[str, Any]:
     frames = read_neighbour_frames(video_path, candidate["frame"])
     ocr_frames: list[dict[str, Any]] = []
     damage_signals: list[dict[str, Any]] = []
     knock_icons: list[dict[str, Any]] = []
     for index, frame in frames:
-        labels, text = ocr_frame(frame, pytesseract, layout)
+        if index == candidate["frame"] and "scan_ocr" in candidate:
+            labels, text = candidate["scan_ocr"]
+        else:
+            labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
         ocr_frames.append({"frame": index, "labels": labels, "text": text})
-        damage_signals.append(
-            {"frame": index, **red_damage_signal(frame, cv2, pytesseract)}
-        )
+        damage = candidate.get("scan_damage") if index == candidate["frame"] else None
+        if damage is None:
+            damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract)
+        damage_signals.append({"frame": index, **damage})
         knock_icons.append({"frame": index, **knock_icon_signal(frame, cv2)})
 
     ocr_observed = any(candidate["event"] in item["labels"] for item in ocr_frames)
@@ -456,11 +463,21 @@ def confirm_candidate(
     }
 
 
+def timed_ocr(metrics: dict[str, float], function: Any, *args: Any) -> Any:
+    start = time.monotonic()
+    try:
+        return function(*args)
+    finally:
+        metrics["ocr_seconds"] += time.monotonic() - start
+        metrics["ocr_calls"] += 1
+
+
 def detect_events(
     video_path: Path,
     sample_fps: float = 5.0,
     tesseract_cmd: str | None = None,
     layout: str = "auto",
+    progress: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Phát hiện event OCR và gắn trạng thái 2/3 cùng bằng chứng tín hiệu."""
     try:
@@ -473,7 +490,16 @@ def detect_events(
 
     if tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+    started = time.monotonic()
+    metrics = {"ocr_seconds": 0.0, "ocr_calls": 0}
+    def emit(stage: str, **values: Any) -> None:
+        if progress:
+            print("FCUT_PROGRESS " + json.dumps({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 1), **metrics, **values}), file=sys.stderr, flush=True)
+
+    emit("audio")
+    audio_started = time.monotonic()
     audio_samples, audio_error = read_audio(video_path)
+    metrics["audio_seconds"] = round(time.monotonic() - audio_started, 1)
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {video_path}")
@@ -484,16 +510,23 @@ def detect_events(
         raise RuntimeError("Không đọc được FPS của video")
 
     frame_step = max(1, round(fps / sample_fps))
+    total_frames = float(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    total_seconds = total_frames / fps if total_frames > 0 else None
+    last_progress = 0.0
     candidates: list[dict[str, Any]] = []
     frame_index = 0
     frames_read = 0
     frame_width: int | None = None
     frame_height: int | None = None
+    scan_started = time.monotonic()
     try:
         while True:
             if not capture.grab():
                 break
             frames_read += 1
+            if time.monotonic() - last_progress >= 2:
+                emit("scan", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, scan_seconds=round(time.monotonic() - scan_started, 1))
+                last_progress = time.monotonic()
             if frame_index % frame_step != 0:
                 frame_index += 1
                 continue
@@ -511,7 +544,7 @@ def detect_events(
                 if not (knock_hint["observed"] or red_hint["observed"]):
                     frame_index += 1
                     continue
-                labels, text = ocr_frame(frame, pytesseract, layout)
+                labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
                 for label in labels:
                     candidates.append(
                         {
@@ -519,12 +552,13 @@ def detect_events(
                             "timestamp": frame_index / fps,
                             "frame": frame_index,
                             "text": text,
+                            "scan_ocr": (labels, text),
                         }
                     )
                 # Keep a separate knock candidate when icon and an independent
                 # red-number/shape hint overlap. Both remain uncertain and
                 # never count as kill/2-of-3.
-                damage = red_damage_signal(frame, cv2, pytesseract) if knock_hint["observed"] else None
+                damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract) if knock_hint["observed"] else None
                 if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
                     candidates.append(
                         {
@@ -532,6 +566,8 @@ def detect_events(
                             "timestamp": frame_index / fps,
                             "frame": frame_index,
                             "text": text,
+                            "scan_ocr": (labels, text),
+                            "scan_damage": damage,
                         }
                     )
             frame_index += 1
@@ -540,9 +576,14 @@ def detect_events(
     finally:
         capture.release()
 
+    metrics["scan_seconds"] = round(time.monotonic() - scan_started, 1)
     events: list[dict[str, Any]] = []
     last_seen: dict[str, float] = {}
-    for candidate in candidates:
+    emit("confirm", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, candidates_done=0, candidates_total=len(candidates))
+    for candidate_index, candidate in enumerate(candidates):
+        if time.monotonic() - last_progress >= 2:
+            emit("confirm", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, candidates_done=candidate_index, candidates_total=len(candidates))
+            last_progress = time.monotonic()
         previous_seen = last_seen.get(candidate["event"])
         last_seen[candidate["event"]] = candidate["timestamp"]
         if (
@@ -560,6 +601,7 @@ def detect_events(
                 cv2,
                 audio_samples,
                 layout,
+                metrics,
             )
         )
 
@@ -596,6 +638,7 @@ def main() -> int:
             args.sample_fps,
             args.tesseract_cmd,
             args.layout,
+            args.progress,
         )
     except Exception as exc:  # noqa: BLE001 - CLI cần đưa mọi lỗi ra stderr.
         print(f"Lỗi detect: {exc}", file=sys.stderr)

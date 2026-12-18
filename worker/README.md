@@ -6,6 +6,8 @@
 
 Với VOD dài, detector vẫn lấy mẫu 5 fps, nhưng chỉ chuyển frame mẫu sang ảnh và chỉ OCR damage ở frame có gợi ý icon; audio PCM được giữ ở int16 và chỉ chuyển float cho cửa sổ đang xét. Đây là tối ưu cách xử lý, không đổi quy tắc xác nhận hay bảo đảm tốc độ/độ bao phủ; VOD dài vẫn có thể mất nhiều thời gian và audio vẫn chiếm bộ nhớ theo thời lượng. Cần so sánh mốc thực tế trước khi kết luận nhanh hơn hoặc ít bỏ sót hơn.
 
+Tùy chọn `--progress` ghi dòng `FCUT_PROGRESS` kèm JSON trên stderr; stdout vẫn là JSON kết quả. Các giai đoạn gồm đọc audio, quét và xác minh; số frame/giây tổng là ước tính theo metadata, thời gian OCR là tổng thời gian thực hiện các hàm OCR và có thể gồm tiền xử lý. Khi xác minh, detector dùng lại kết quả OCR/damage của đúng frame đã quét nếu có; hai frame lân cận vẫn được đọc riêng. Chưa đo mức tăng tốc hoặc đối chiếu kết quả trước/sau trên VOD thật.
+
 ## Preset WBS 1.3: Giật Giật
 
 `preset.py` nhận một clip/VOD và tạo file mới bằng FFmpeg. Mặc định dùng bố cục dọc `blur`: nền mờ từ cùng video, phần gameplay chính giữ toàn bộ khung theo tỷ lệ; tương phản 1.15 (+15%), không tự zoom và không tự gán caption. WBS vẫn cho phép zoom 1.15x/caption vàng khi user chọn, nhưng zoom crop có thể che HUD ở mép; cần xem lại output trước khi dùng.

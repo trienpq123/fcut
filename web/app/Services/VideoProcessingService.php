@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Models\Video;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -18,9 +19,11 @@ final class VideoProcessingService
 {
     private const DETECT_TIMEOUT = 19800;
     private const CUT_TIMEOUT = 1200;
+    private bool $progressErrorReported = false;
 
     public function process(Video $video): void
     {
+        $this->saveProgress($video, ['stage' => 'starting']);
         $video->update(['status' => 'processing', 'error_message' => null]);
         $disk = Storage::disk('local');
         $videoPath = $disk->path($video->stored_path);
@@ -33,9 +36,29 @@ final class VideoProcessingService
             throw new RuntimeException('Không tạo được thư mục runtime cho video.');
         }
 
+        $progressBuffer = '';
         $detect = $this->runProcess([
-            'python3', 'worker/detect.py', $videoPath, '--sample-fps', '5',
-        ], 'Detector', self::DETECT_TIMEOUT);
+            'python3', 'worker/detect.py', $videoPath, '--sample-fps', '5', '--progress',
+        ], 'Detector', self::DETECT_TIMEOUT, function (string $type, string $chunk) use ($video, &$progressBuffer): void {
+            if ($type !== Process::ERR) {
+                return;
+            }
+            $progressBuffer .= $chunk;
+            while (($end = strpos($progressBuffer, "\n")) !== false) {
+                $line = substr($progressBuffer, 0, $end);
+                $progressBuffer = substr($progressBuffer, $end + 1);
+                if (str_starts_with($line, 'FCUT_PROGRESS ')) {
+                    $data = json_decode(substr($line, 14), true);
+                    if (is_array($data)) {
+                        $this->saveProgress($video, $data);
+                    }
+                }
+            }
+            // Do not retain unbounded diagnostics from an external process.
+            if (strlen($progressBuffer) > 65536) {
+                $progressBuffer = '';
+            }
+        });
         $payload = json_decode($detect, true, 512, JSON_THROW_ON_ERROR);
         if (! is_array($payload) || ! array_key_exists('events', $payload) || ! is_array($payload['events'])) {
             throw new RuntimeException('Detector trả JSON không có danh sách events hợp lệ.');
@@ -53,6 +76,7 @@ final class VideoProcessingService
 
         // Every run gets a fresh directory so retries cannot overwrite review output.
         $outputDirectory = 'clips/web/'.$video->id.'-'.bin2hex(random_bytes(6));
+        $this->saveProgress($video, ['stage' => 'cut']);
         $cut = $this->runProcess([
             'python3', 'worker/cut.py', $videoPath,
             '--events-json', $disk->path($runtimeDirectory.'/events.json'),
@@ -72,17 +96,30 @@ final class VideoProcessingService
     }
 
     /** @param list<string> $command */
-    private function runProcess(array $command, string $name, int $timeout): string
+    private function runProcess(array $command, string $name, int $timeout, ?callable $callback = null): string
     {
         $process = new Process($command, base_path());
         $process->setTimeout($timeout);
-        $process->run();
+        $process->run($callback);
         if (! $process->isSuccessful()) {
-            $diagnostic = trim($process->getErrorOutput());
+            $diagnostic = trim(preg_replace('/^FCUT_PROGRESS .*\R?/m', '', $process->getErrorOutput()) ?? '');
             throw new RuntimeException($name.' thất bại'.($diagnostic === '' ? '.' : ': '.$diagnostic));
         }
 
         return $process->getOutput();
+    }
+
+    private function saveProgress(Video $video, array $progress): void
+    {
+        try {
+            Cache::put('video-progress:'.$video->id, $progress, now()->addHours(12));
+        } catch (\Throwable $exception) {
+            // Progress is optional; a cache outage must not abort a video job.
+            if (! $this->progressErrorReported) {
+                report($exception);
+                $this->progressErrorReported = true;
+            }
+        }
     }
 
     /** @param mixed $clip */
