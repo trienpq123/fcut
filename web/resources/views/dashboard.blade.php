@@ -14,18 +14,10 @@
     <section class="project-section"><div class="dashboard-heading"><h2>Project highlight của bạn <span class="number-badge">{{ $projects->count() }}</span></h2><div class="dashboard-heading-actions">@if ($projects->isNotEmpty())<input class="project-search" type="search" placeholder="Tìm tên project…" aria-label="Tìm tên project" data-project-search>@endif<a href="{{ route('projects.index') }}">Xem tất cả project ↗</a></div></div><div class="project-grid" data-project-grid>@forelse ($projects as $project)<a class="project-tile" href="{{ route('projects.show', $project) }}" data-project-name="{{ mb_strtolower($project->name) }}" @if ($loop->index >= 6) hidden @endif><div class="project-art" aria-hidden="true"><span>✦</span><small>PROJECT HIGHLIGHT</small></div><div class="project-info"><strong>{{ $project->name }}</strong><small>Đã tạo {{ $project->created_at->format('d/m/Y') }}</small><span>Mở project ↗</span></div></a>@empty<div class="project-empty"><strong>Chưa có project nào</strong><p>Tạo project để bắt đầu sắp xếp video của bạn.</p><a class="site-button site-button-outline" href="{{ route('projects.index') }}">Tạo project đầu tiên</a></div>@endforelse</div><p class="project-empty-search" data-project-empty hidden>Không tìm thấy project phù hợp.</p></section>
     <section id="cat-nhanh" class="dashboard-panel upload-panel" aria-labelledby="upload-title"><div><span class="site-kicker">TỰ ĐỘNG CẮT NHANH</span><h2 id="upload-title">Upload VOD để tìm các pha</h2><p>MP4 hoặc MOV · tối đa 2GB · xử lý nền.</p><p>Video được đưa vào thư viện VOD; tính năng đưa video vào project sẽ được bổ sung sau.</p></div><form method="post" action="{{ route('vods.store') }}" enctype="multipart/form-data" class="upload-form">@csrf<label class="file-picker"><span>Chọn video từ máy</span><input type="file" name="vod" accept="video/mp4,video/quicktime,.mp4,.mov" required></label><button class="site-button site-button-primary" type="submit">Cắt video tự động</button></form></section>
     <section class="notice"><strong>Đọc kết quả đúng cách.</strong> Candidate uncertain luôn cần xem lại frame; detector hiện từng bỏ sót biểu tượng ở video1 khoảng 2,4s và 14,4s, nên danh sách này không phải toàn bộ pha hay xác nhận Headshot/1v4.</section>
-    <section id="hang-doi" class="library dashboard-library"><div class="dashboard-heading"><h2>Hàng đợi & VOD đã phân tích</h2><span>{{ $videos->count() }} VOD</span></div>
+    @php($editorUrl = $projects->isNotEmpty() ? route('projects.show', $projects->first()) : route('projects.index'))
+    <section id="hang-doi" class="library dashboard-library"><div class="dashboard-heading"><h2>Hàng đợi Worker & VOD đã phân tích</h2><span class="queue-count">{{ $videos->count() }} VOD{{ $busyVideos ? ' · '.$busyVideos.' đang xử lý' : '' }}</span></div>
         @forelse ($videos as $video)
-        <article class="vod-card vod-{{ $video->status }}"><div class="vod-meta"><span class="vod-icon" aria-hidden="true">{{ ['completed'=>'✓','error'=>'!','processing'=>'↻','queued'=>'…','no_events'=>'–'][$video->status] ?? '•' }}</span><div class="vod-title"><h3>{{ $video->original_name }}</h3><p>Đăng {{ $video->created_at->format('d/m/Y H:i') }} · {{ $video->event_count ?? '—' }} candidate</p></div><span class="status status-{{ $video->status }}" @if ($video->status === 'processing') data-progress-label @endif>{{ ['queued'=>'Đang chờ','processing'=>'Đang xử lý','completed'=>'Hoàn thành','no_events'=>'Không có pha quan sát được','error'=>'Lỗi'][$video->status] ?? $video->status }}</span></div>@if ($video->status === 'error')<p class="error-detail">{{ $video->error_message }}</p>@elseif ($video->status === 'no_events')<p class="empty-note">Worker không quan sát được tín hiệu đủ mạnh; không tự bịa clip.</p>@elseif ($video->clips->isNotEmpty())@php($chipClips = $video->clips->take(10))<div class="clip-chips">@foreach ($chipClips as $clip)@include('partials.clip-chip', ['clip' => $clip])@endforeach</div>@if ($video->clips->count() > 10)<details class="clip-more"><summary>Xem thêm {{ $video->clips->count() - 10 }} clip</summary><div class="clip-chips">@foreach ($video->clips->slice(10) as $clip)@include('partials.clip-chip', ['clip' => $clip])@endforeach</div></details>@endif @else<p class="empty-note">{{ $video->status === 'queued' ? 'Đang xếp hàng xử lý…' : 'Worker đang tạo clip…' }}</p>@endif
-        @if (in_array($video->status, ['queued', 'processing'], true))
-            <div class="progress-track" aria-hidden="true"><span data-progress-bar></span></div>
-            <p class="field-help" data-progress-url="{{ route('vods.progress', $video) }}" aria-live="polite">Đang chờ thông tin tiến độ…</p>
-        @endif
-        @if ($video->status === 'error')
-            <form method="post" action="{{ route('vods.retry', $video) }}">@csrf<button class="button button-secondary" type="submit">Thử cắt lại</button></form>
-            @if ($video->clips->isNotEmpty())<p class="field-help">Các clip từ lần trước vẫn được giữ; lần thử lại có thể tạo thêm clip trùng.</p>@endif
-        @endif
-        </article>
+            @include('partials.vod-card', ['video' => $video, 'editorUrl' => $editorUrl])
         @empty
             <div class="empty-state"><span class="empty-icon">＋</span><h3>Chưa có VOD nào</h3><p>Chọn một video ở trên để bắt đầu.</p></div>
         @endforelse
@@ -54,13 +46,6 @@
 <script>
 const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});
 function videoTime(value){const seconds=Math.max(0,Math.floor(Number(value)||0));return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;}
-function setPercent(element,percent){
-    const card=element.closest('.vod-card');
-    const bar=card?.querySelector('[data-progress-bar]');
-    if(bar)bar.style.width=`${percent}%`;
-    const label=card?.querySelector('[data-progress-label]');
-    if(label)label.textContent=`Đang xử lý ${percent}%`;
-}
 function progressPercent(p){
     // Scan is the long stage; confirm and cut fill the rest of the bar.
     if(p.stage==='scan'&&Number(p.total_seconds)>0)return Math.min(80,Math.round(80*Number(p.scanned_seconds)/Number(p.total_seconds)));
@@ -68,29 +53,33 @@ function progressPercent(p){
     if(p.stage==='cut')return 95;
     return null;
 }
+function progressText(data){
+    if(!['queued','processing'].includes(data.status))return ['đã xong — tải lại trang để xem kết quả',''];
+    if(data.status==='queued')return ['đang chờ worker',''];
+    const p=data.progress;if(!p)return ['đang xử lý (chưa có thông tin tiến độ)',''];
+    const detail=`Đã chạy ${videoTime(p.elapsed_seconds)} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR cộng dồn ${videoTime(p.ocr_seconds)} (${p.ocr_calls||0} lượt, ${p.workers||1} tiến trình).`;
+    if(p.stage==='audio')return ['đang đọc audio',detail];
+    if(p.stage==='scan'){const total=Number(p.total_seconds)>0?` / ${videoTime(p.total_seconds)}`:'';return [`đang quét frame ${videoTime(p.scanned_seconds)}${total}`,detail]}
+    if(p.stage==='confirm')return [`đang xác minh ${p.candidates_done||0}/${p.candidates_total||0} pha`,detail];
+    if(p.stage==='cut')return ['đang cắt clip',detail];
+    return ['đang chuẩn bị video',detail];
+}
 async function updateProgress(element){
+    const card=element.closest('.vod-card');
+    const text=card.querySelector('[data-progress-text]'),label=card.querySelector('[data-progress-label]'),bar=card.querySelector('[data-progress-bar]');
+    let done=false;
     try {
         const response=await fetch(element.dataset.progressUrl,{headers:{'Accept':'application/json'},cache:'no-store'});
         if(!response.ok)throw new Error('unavailable');
         const data=await response.json();
-        if(!['queued','processing'].includes(data.status)){element.textContent='Đã cập nhật trạng thái; tải lại trang để xem kết quả.';return;}
-        if(data.status==='queued'){element.textContent='Đang chờ worker.';}
-        else if(!data.progress){element.textContent='Worker chưa gửi thông tin tiến độ (có thể job bắt đầu từ phiên bản cũ).';}
-        else {
-            const p=data.progress;
-            const percent=progressPercent(p);
-            if(percent!==null)setPercent(element,percent);
-            if(p.stage==='audio')element.textContent='Đang đọc audio; chưa bắt đầu quét hình.';
-            else if(p.stage==='scan'){
-                const total=Number(p.total_seconds)>0?` / khoảng ${videoTime(p.total_seconds)}`:'';
-                const speed=Number(p.elapsed_seconds)>0?` · tốc độ trung bình ${(Number(p.scanned_seconds)/Number(p.elapsed_seconds)).toFixed(2)}×`:'';
-                element.textContent=`Đã quét ${videoTime(p.scanned_seconds)}${total} video · đã chạy ${videoTime(p.elapsed_seconds)}${speed} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR cộng dồn ${videoTime(p.ocr_seconds)} (${p.ocr_calls||0} lượt, ${p.workers||1} tiến trình song song). Thời lượng nguồn là ước tính; tốc độ tính cả thời gian đọc audio; OCR cộng dồn các tiến trình nên có thể lớn hơn thời gian quét.`;
-            } else if(p.stage==='confirm')element.textContent=`Đang xác minh candidate ${p.candidates_done||0}/${p.candidates_total||0} · đã chạy ${videoTime(p.elapsed_seconds)} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR cộng dồn ${videoTime(p.ocr_seconds)}.`;
-            else if(p.stage==='cut')element.textContent='Đã quét xong; đang cắt clip.';
-            else element.textContent='Worker đang chuẩn bị video.';
-        }
-    } catch (_) { element.textContent='Chưa lấy được tiến độ; trạng thái xử lý không thay đổi.'; }
-    setTimeout(()=>updateProgress(element),5000);
+        const [short,detail]=progressText(data);
+        const percent=data.progress?progressPercent(data.progress):null;
+        text.textContent=percent!==null?`${short} (${percent}%)`:short;text.title=detail;
+        if(percent!==null){bar.style.width=`${percent}%`;label.textContent=`Đang xử lý ${percent}%`}
+        done=!['queued','processing'].includes(data.status);
+        if(done){bar.style.width='100%';label.textContent='Đã xong'}
+    } catch (_) { text.textContent='chưa lấy được tiến độ; trạng thái xử lý không thay đổi'; }
+    if(!done)setTimeout(()=>updateProgress(element),5000);
 }
 document.querySelectorAll('[data-progress-url]').forEach(updateProgress);
 const search=document.querySelector('[data-project-search]');

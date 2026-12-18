@@ -96,3 +96,20 @@ html[data-theme="dark"] .redesign-page { --paper:#191b17; --panel:#252820; --ink
 @media (max-width:720px) { .queue-pill { display:none; }.dashboard-heading { flex-wrap:wrap; }.dashboard-heading-actions { width:100%; flex-wrap:wrap; }.project-search { width:100%; } }
 .dashboard-hero h1 { font-size:clamp(2.2rem,3.6vw,3.2rem); font-weight:650; line-height:1.1; letter-spacing:-.02em; }.dashboard-heading-actions a { color:var(--muted); font-size:.8rem; }
 .dashboard-library .button-secondary { min-height:34px; padding:0 14px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:var(--ink); font-size:.8rem; }.dashboard-library .button-secondary:hover { border-color:var(--accent); color:var(--accent); }
+/* Queue cards per mockup: status pill + action on the right, mono subtitle, 5-column chips. */
+.queue-count { font:500 .72rem ui-monospace,'DM Mono',monospace; }
+.dashboard-library .vod-card { padding:16px 18px; border-radius:12px; }.dashboard-library .vod-meta { align-items:center; gap:14px; }
+.dashboard-library .vod-icon { width:40px; height:40px; border:0; border-radius:8px; }
+.vod-completed .vod-icon { background:#dcefc8; color:#3e6a12; }.vod-processing .vod-icon,.vod-queued .vod-icon { background:var(--acid); color:#29300b; }.vod-error .vod-icon { background:#f8d7d3; color:#b2321f; }.vod-no_events .vod-icon { background:var(--paper); color:var(--muted); }
+.dashboard-library .vod-title h3 { margin:0; font-size:.98rem; font-weight:600; }
+.vod-sub { margin:4px 0 0; font:500 .72rem ui-monospace,'DM Mono',monospace; color:var(--muted); }
+.vod-sub-error { font-family:inherit; font-size:.76rem; color:#c0392b; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.vod-actions { display:flex; align-items:center; gap:8px; flex-shrink:0; }.dashboard-library .vod-actions form { margin:0; }
+.status-pill { padding:5px 11px; border-radius:14px; font-size:.72rem; font-weight:800; white-space:nowrap; }
+.status-pill-completed { background:#dcefc8; color:#3e6a12; }.status-pill-processing,.status-pill-queued { background:var(--acid); color:#29300b; }.status-pill-error { background:#f8d7d3; color:#b2321f; }.status-pill-no_events { background:var(--paper); color:var(--muted); border:1px solid var(--line); }
+.vod-action { display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:4px 12px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink); font-size:.75rem; font-weight:700; cursor:pointer; }.vod-action-outline { background:var(--panel); }.vod-action:hover,.vod-action:focus-visible { border-color:var(--accent); color:var(--accent); }
+.dashboard-library .progress-track { height:8px; margin:14px 0 2px; border-radius:6px; }
+.dashboard-library .clip-chips { grid-template-columns:repeat(auto-fill,minmax(max(140px,calc((100% - 32px) / 5)),1fr)); gap:8px; }
+.dashboard-library .clip-chip { padding:10px 12px; border-radius:8px; background:var(--paper); }.dashboard-library .clip-chip span { color:var(--ink); }.dashboard-library .clip-chip-hot span { color:var(--accent); }
+@media (max-width:720px) { .dashboard-library .vod-meta { flex-wrap:wrap; }.vod-actions { width:100%; justify-content:flex-end; } }
+.vod-meta .vod-sub-error { color:#c0392b; }html[data-theme="dark"] .vod-meta .vod-sub-error { color:#ff8f7f; }
