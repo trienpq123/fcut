@@ -28,6 +28,7 @@ final class ClipEditorRequest extends FormRequest
             'trim_start' => ['required', 'numeric', 'min:0'],
             'trim_end' => ['nullable', 'numeric', 'min:0'],
             'color' => ['required', 'in:giat-giat,cinematic'],
+            'layout' => ['required', 'in:original,blur_16x9,large_16x9'],
         ];
     }
 
@@ -43,6 +44,7 @@ final class ClipEditorRequest extends FormRequest
             'trim_end.numeric' => 'Mốc kết thúc phải là số giây.',
             'trim_end.min' => 'Mốc kết thúc không được âm.',
             'color.in' => 'Màu preset không hợp lệ.',
+            'layout.in' => 'Bố cục không hợp lệ.',
         ];
     }
 

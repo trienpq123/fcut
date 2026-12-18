@@ -88,6 +88,7 @@ final class DashboardController extends Controller
                 'trim_end' => ($data['trim_end'] ?? null) === null || $data['trim_end'] === ''
                     ? null : (float) $data['trim_end'],
                 'color' => $data['color'],
+                'layout' => $data['layout'],
             ],
         ]);
 
