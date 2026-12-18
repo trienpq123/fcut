@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use App\Models\Clip;
+use App\Services\HighlightService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -18,10 +19,10 @@ final class CreateHighlightRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'clip_ids' => ['required', 'array', 'min:2', 'max:20'],
+            'clip_ids' => ['required', 'array', 'min:2', 'max:'.HighlightService::MAX_CLIPS],
             'clip_ids.*' => ['required', 'integer', 'distinct'],
             'order' => ['required', 'array'],
-            'order.*' => ['required', 'integer', 'min:1', 'max:20'],
+            'order.*' => ['required', 'integer', 'min:1', 'max:'.HighlightService::MAX_CLIPS],
         ];
     }
 

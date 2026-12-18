@@ -22,7 +22,7 @@
     </section>
     <section id="highlight" class="highlight-panel" aria-labelledby="highlight-title">
         <div class="section-head"><div><span class="section-kicker">GHÉP NHANH</span><h2 id="highlight-title">Ghép nhiều clip</h2></div><span class="count">Giữ thứ tự bạn chọn</span></div>
-        <p class="field-help">Bấm <b>＋ Ghép</b> trên thẻ clip để thêm vào danh sách, sắp xếp bằng ↑ ↓ rồi ghép thành một file mới (2–20 clip). Muốn dựng theo timeline thì mở project.</p>
+        <p class="field-help">Bấm <b>＋ Ghép</b> trên thẻ clip để thêm vào danh sách, sắp xếp bằng ↑ ↓ rồi ghép thành một file mới (2–{{ \App\Services\HighlightService::MAX_CLIPS }} clip). Muốn dựng theo timeline thì mở project.</p>
         <form method="post" action="{{ route('highlights.store') }}" class="merge-form" data-merge-form>
             @csrf
             <p class="merge-empty" data-merge-empty>Chưa chọn clip nào.</p>
@@ -61,7 +61,7 @@ document.querySelectorAll('[data-play-src]').forEach(button=>button.addEventList
     thumb.replaceChildren(video);video.focus();
 }));
 // Highlight selection tray (kept in this browser until merged).
-const MERGE_KEY='fcut-merge-selection';
+const MERGE_KEY='fcut-merge-selection', MAX_MERGE={{ \App\Services\HighlightService::MAX_CLIPS }};
 const mergeButtons=[...document.querySelectorAll('[data-merge-add]')];
 const known=new Map(mergeButtons.map(b=>[Number(b.dataset.mergeAdd),b.dataset.mergeLabel]));
 let merge=(JSON.parse(localStorage.getItem(MERGE_KEY)||'[]')).filter(id=>known.has(id));
@@ -77,8 +77,8 @@ function renderMerge(){
         list.append(li);
     });
     document.querySelector('[data-merge-empty]').hidden=merge.length>0;
-    document.querySelector('[data-merge-count]').textContent=`${merge.length} clip${merge.length&&(merge.length<2||merge.length>20)?' · cần 2–20 clip':''}`;
-    document.querySelector('[data-merge-submit]').disabled=merge.length<2||merge.length>20;
+    document.querySelector('[data-merge-count]').textContent=`${merge.length} clip${merge.length&&(merge.length<2||merge.length>MAX_MERGE)?` · cần 2–${MAX_MERGE} clip`:''}`;
+    document.querySelector('[data-merge-submit]').disabled=merge.length<2||merge.length>MAX_MERGE;
     mergeButtons.forEach(b=>{const on=merge.includes(Number(b.dataset.mergeAdd));b.setAttribute('aria-pressed',String(on));b.textContent=on?'✓ Đã chọn':'＋ Ghép'});
 }
 mergeButtons.forEach(b=>b.addEventListener('click',()=>{const id=Number(b.dataset.mergeAdd);const at=merge.indexOf(id);if(at>=0)merge.splice(at,1);else merge.push(id);renderMerge()}));
