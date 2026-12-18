@@ -19,6 +19,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Http\JsonResponse;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -86,6 +88,21 @@ final class DashboardController extends Controller
         }
 
         return redirect()->route('dashboard')->with('status', 'Đã xếp hàng thử lại video.');
+    }
+
+    public function videoProgress(Request $request, Video $video): JsonResponse
+    {
+        abort_unless((int) $video->user_id === (int) $request->user()->id, 403);
+        $progress = null;
+        if ($video->status === 'processing') {
+            try {
+                $progress = Cache::get('video-progress:'.$video->id);
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        }
+
+        return response()->json(['status' => $video->status, 'progress' => $progress]);
     }
 
     public function edit(Request $request, Clip $clip): View

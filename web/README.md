@@ -18,6 +18,10 @@ Mặc định web ở `http://localhost:8000`. Nếu cổng đã dùng, chọn c
 
 Kiểm tra thủ công video dài: sau khi cập nhật image và worker, upload hoặc chạy lại qua luồng hợp lệ một VOD dài, ghi thời gian và xác nhận job không bị dừng ở 900 giây; đối chiếu candidate với video thật, bao gồm biểu tượng xuất hiện ngắn và đoạn không có pha. So sánh các mốc với bản cũ trên cùng đoạn ngắn, kiểm tra video không audio, đường dẫn sai, và xác nhận Redis `retry_after` lớn hơn timeout job kể cả với cấu hình cũ. Chưa đo tốc độ hay xác minh độ bao phủ của thay đổi này trên VOD dài.
 
+Với job mới, dashboard hiển thị giai đoạn đọc audio, quét, xác minh candidate hoặc cắt; khi quét có mốc video, thời gian đã chạy, tốc độ trung bình tính cả đọc audio và tổng thời gian/số lượt OCR. Thời lượng lấy từ metadata chỉ là ước tính; mốc đã quét không có nghĩa cả job đã hoàn thành. Các job khởi động trước bản cập nhật không gửi tiến độ này. Tiến độ được cache tạm, chỉ chủ video xem được; nếu cache không sẵn sàng thì tiếp tục xử lý mà không có tiến độ.
+
+Kiểm tra thủ công: chạy VOD ngắn và dài, xem các giai đoạn chuyển đúng, so mốc đã quét với thời gian video, xem trạng thái kết thúc sau khi tải lại; thử video không audio và truy cập tiến độ bằng tài khoản khác. So sánh candidate, mốc và bằng chứng OCR trước/sau trên cùng đoạn, nhất là frame xuất hiện ngắn và nhiều nhãn cùng frame; đo thời gian và số lượt OCR. Chưa chạy các case hoặc đo mức tăng tốc trong thay đổi này.
+
 ## Luồng và trạng thái
 
 Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no_events` nếu detector không quan sát được event, hoặc `error` kèm thông báo. Worker ghi JSON runtime trong vùng private, gọi detector rồi cut theo manifest; clip tạo ra được ghi ownership của user và hiển thị dashboard. Candidate vẫn cần review frame: UI không biến uncertain thành kill/headshot chắc chắn.

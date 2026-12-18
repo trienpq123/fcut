@@ -17,6 +17,9 @@
     <section class="library"><div class="section-head"><div><span class="section-kicker">LIBRARY</span><h2>VOD & clip đã tạo</h2></div><span class="count">{{ $videos->count() }} VOD</span></div>
         @forelse ($videos as $video)
         <article class="vod-card"><div class="vod-meta"><div><h3>{{ $video->original_name }}</h3><p>Đăng {{ $video->created_at->format('d/m/Y H:i') }} · {{ $video->event_count ?? '—' }} candidate</p></div><span class="status status-{{ $video->status }}">{{ ['queued'=>'Đang chờ','processing'=>'Đang xử lý','completed'=>'Hoàn thành','no_events'=>'Không có pha quan sát được','error'=>'Lỗi'][$video->status] ?? $video->status }}</span></div>@if ($video->status === 'error')<p class="error-detail">{{ $video->error_message }}</p>@elseif ($video->status === 'no_events')<p class="empty-note">Worker không quan sát được tín hiệu đủ mạnh; không tự bịa clip.</p>@elseif ($video->clips->isNotEmpty())<div class="clip-grid">@foreach ($video->clips as $clip)<a class="clip-card" href="{{ route('clips.edit', $clip) }}"><span class="clip-label">{{ $clip->label ?: 'Candidate' }} · review</span><strong>{{ number_format($clip->start_seconds, 1) }}–{{ number_format($clip->end_seconds, 1) }}s</strong><small>Mở editor review ↗</small></a>@endforeach</div>@else<p class="empty-note">{{ $video->status === 'queued' ? 'Đang xếp hàng xử lý…' : 'Worker đang tạo clip…' }}</p>@endif</article>
+        @if (in_array($video->status, ['queued', 'processing'], true))
+            <p class="field-help" data-progress-url="{{ route('vods.progress', $video) }}" aria-live="polite">Đang chờ thông tin tiến độ…</p>
+        @endif
         @if ($video->status === 'error')
             <form method="post" action="{{ route('vods.retry', $video) }}">@csrf<button class="button button-secondary" type="submit">Thử cắt lại</button></form>
             @if ($video->clips->isNotEmpty())<p class="field-help">Các clip từ lần trước vẫn được giữ; lần thử lại có thể tạo thêm clip trùng.</p>@endif
@@ -46,6 +49,32 @@
         @endif
     </section>
 </main>
-<script>const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});</script>
+<script>
+const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});
+function videoTime(value){const seconds=Math.max(0,Math.floor(Number(value)||0));return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;}
+async function updateProgress(element){
+    try {
+        const response=await fetch(element.dataset.progressUrl,{headers:{'Accept':'application/json'},cache:'no-store'});
+        if(!response.ok)throw new Error('unavailable');
+        const data=await response.json();
+        if(!['queued','processing'].includes(data.status)){element.textContent='Đã cập nhật trạng thái; tải lại trang để xem kết quả.';return;}
+        if(data.status==='queued'){element.textContent='Đang chờ worker.';}
+        else if(!data.progress){element.textContent='Worker chưa gửi thông tin tiến độ (có thể job bắt đầu từ phiên bản cũ).';}
+        else {
+            const p=data.progress;
+            if(p.stage==='audio')element.textContent='Đang đọc audio; chưa bắt đầu quét hình.';
+            else if(p.stage==='scan'){
+                const total=Number(p.total_seconds)>0?` / khoảng ${videoTime(p.total_seconds)}`:'';
+                const speed=Number(p.elapsed_seconds)>0?` · tốc độ trung bình ${(Number(p.scanned_seconds)/Number(p.elapsed_seconds)).toFixed(2)}×`:'';
+                element.textContent=`Đã quét ${videoTime(p.scanned_seconds)}${total} video · đã chạy ${videoTime(p.elapsed_seconds)}${speed} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR ${videoTime(p.ocr_seconds)} (${p.ocr_calls||0} lượt). Thời lượng nguồn là ước tính; tốc độ tính cả thời gian đọc audio, OCR nằm trong thời gian quét.`;
+            } else if(p.stage==='confirm')element.textContent=`Đang xác minh candidate ${p.candidates_done||0}/${p.candidates_total||0} · đã chạy ${videoTime(p.elapsed_seconds)} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR tổng ${videoTime(p.ocr_seconds)}.`;
+            else if(p.stage==='cut')element.textContent='Đã quét xong; đang cắt clip.';
+            else element.textContent='Worker đang chuẩn bị video.';
+        }
+    } catch (_) { element.textContent='Chưa lấy được tiến độ; trạng thái xử lý không thay đổi.'; }
+    setTimeout(()=>updateProgress(element),5000);
+}
+document.querySelectorAll('[data-progress-url]').forEach(updateProgress);
+</script>
 </body>
 </html>
