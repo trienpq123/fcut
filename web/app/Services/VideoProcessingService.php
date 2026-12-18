@@ -71,7 +71,7 @@ final class VideoProcessingService
         }
         $video->update(['event_count' => count($events)]);
         if ($events === []) {
-            $video->update(['status' => 'no_events']);
+            $video->update(['status' => 'no_events', 'error_message' => 'Detector không thấy ứng viên nào (biểu tượng hạ gục, kill feed hoặc tiếng headshot).']);
 
             return;
         }
@@ -89,12 +89,14 @@ final class VideoProcessingService
             throw new RuntimeException('Cutter trả manifest không có danh sách clips hợp lệ.');
         }
 
-        DB::transaction(function () use ($manifest, $video): void {
+        DB::transaction(function () use ($manifest, $video, $events): void {
             $clipIds = [];
             foreach ($manifest['clips'] as $clip) {
                 $clipIds[] = $this->saveClip($video, $clip)->id;
             }
-            $video->update(['status' => count($manifest['clips']) > 0 ? 'completed' : 'no_events']);
+            $video->update(count($manifest['clips']) > 0
+                ? ['status' => 'completed', 'error_message' => null]
+                : ['status' => 'no_events', 'error_message' => $this->noClipReason(count($events), $manifest)]);
             $this->pushToTimeline($video, $clipIds);
         });
     }
@@ -124,6 +126,19 @@ final class VideoProcessingService
                 $this->progressErrorReported = true;
             }
         }
+    }
+
+    /** Explain why candidates produced no clip, so "N candidates, 0 clips" is not a mystery. */
+    private function noClipReason(int $candidates, array $manifest): string
+    {
+        $skipped = is_array($manifest['skipped_events'] ?? null) ? $manifest['skipped_events'] : [];
+
+        return sprintf(
+            '%d ứng viên nhưng không ứng viên nào đủ tín hiệu để cắt (%d chỉ là Knock, %d chỉ có một tín hiệu không phải biểu tượng hạ gục).',
+            $candidates,
+            (int) ($skipped['knock'] ?? 0),
+            (int) ($skipped['single_signal'] ?? 0),
+        );
     }
 
     /**

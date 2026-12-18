@@ -481,9 +481,15 @@ def audio_spikes(samples: Any | None) -> tuple[list[dict[str, Any]], str | None]
     import numpy as np
 
     signal = samples.astype(np.float32) / 32768.0
-    dbfs = 20 * np.log10(float(np.sqrt(np.mean(signal * signal))) + 1e-12)
+    # "No audio" means even the loud parts are quiet.  A whole-VOD mean is
+    # dragged down by lobby/menu silence (video_3: mean -41.7 dB with 0 dB
+    # peaks), so use the level of the loudest 5% of one-second windows.
+    second = AUDIO_SAMPLE_RATE
+    usable = signal[: signal.size // second * second].reshape(-1, second) if signal.size >= second else signal.reshape(1, -1)
+    window_rms = np.sqrt(np.mean(usable * usable, axis=1))
+    dbfs = 20 * np.log10(float(np.percentile(window_rms, 95)) + 1e-12)
     if dbfs < AUDIO_SILENT_DBFS:
-        return [], f"Audio quá nhỏ ({dbfs:.1f} dBFS < {AUDIO_SILENT_DBFS:.0f}); chỉ dùng hình ảnh"
+        return [], f"Audio quá nhỏ (mức 5% đoạn to nhất {dbfs:.1f} dBFS < {AUDIO_SILENT_DBFS:.0f}); chỉ dùng hình ảnh"
     window = int(AUDIO_WINDOW_SECONDS * AUDIO_SAMPLE_RATE)
     hop = int(AUDIO_HOP_SECONDS * AUDIO_SAMPLE_RATE)
     count = (signal.size - window) // hop + 1
