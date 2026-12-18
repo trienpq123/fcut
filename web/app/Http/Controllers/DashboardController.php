@@ -12,6 +12,7 @@ use App\Http\Requests\ExportClipRequest;
 use App\Models\Clip;
 use App\Models\Video;
 use App\Models\Highlight;
+use App\Services\ClipThumbnail;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -19,7 +20,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
-use Symfony\Component\Process\Process;
 
 final class DashboardController extends Controller
 {
@@ -51,38 +51,12 @@ final class DashboardController extends Controller
         return response()->file($path, ['Content-Type' => 'video/mp4']);
     }
 
-    /**
-     * JPEG thumbnail of the clip's event moment, cached next to the clips.
-     * Clips start PRE_SECONDS (3s) before the event, so that frame is used;
-     * the centre 16:9 band of the vertical 1080x1920 clip holds the gameplay.
-     */
-    public function thumbnail(Request $request, Clip $clip): BinaryFileResponse
+    /** Thumbnail is normally made by the cut job; this only fills gaps (older clips, failures). */
+    public function thumbnail(Request $request, Clip $clip, ClipThumbnail $thumbnails): BinaryFileResponse
     {
         Gate::authorize('view', $clip);
-        $source = realpath(base_path($clip->path));
-        $clipRoot = realpath(base_path('clips'));
-        abort_unless($source !== false && $clipRoot !== false && str_starts_with($source, $clipRoot.DIRECTORY_SEPARATOR), 404);
-
-        $directory = $clipRoot.DIRECTORY_SEPARATOR.'thumbs';
-        if (! is_dir($directory) && ! mkdir($directory, 0775, true) && ! is_dir($directory)) {
-            abort(500, 'Không tạo được thư mục thumbnail.');
-        }
-        $thumbnail = $directory.DIRECTORY_SEPARATOR.$clip->id.'.jpg';
-        if (! is_file($thumbnail) || filemtime($thumbnail) < filemtime($source)) {
-            $at = min(3.0, max(0.0, ((float) $clip->end_seconds - (float) $clip->start_seconds) / 2));
-            $temporary = $directory.DIRECTORY_SEPARATOR.$clip->id.'-'.bin2hex(random_bytes(4)).'.tmp.jpg';
-            $process = new Process([
-                'ffmpeg', '-v', 'error', '-y', '-ss', sprintf('%.2f', $at), '-i', $source,
-                '-frames:v', '1', '-vf', 'crop=iw:trunc(iw*9/16/2)*2,scale=480:-2', '-q:v', '4', $temporary,
-            ]);
-            $process->setTimeout(30);
-            $process->run();
-            if (! $process->isSuccessful() || ! is_file($temporary)) {
-                @unlink($temporary);
-                abort(404);
-            }
-            rename($temporary, $thumbnail);
-        }
+        $thumbnail = $thumbnails->ensure($clip);
+        abort_if($thumbnail === null, 404);
 
         return response()->file($thumbnail, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, max-age=86400']);
     }

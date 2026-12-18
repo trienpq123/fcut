@@ -23,6 +23,10 @@ final class VideoProcessingService
     private const CUT_TIMEOUT = 1200;
     private bool $progressErrorReported = false;
 
+    public function __construct(private readonly ClipThumbnail $thumbnails)
+    {
+    }
+
     public function process(Video $video): void
     {
         $this->saveProgress($video, ['stage' => 'starting']);
@@ -89,15 +93,28 @@ final class VideoProcessingService
             throw new RuntimeException('Cutter trả manifest không có danh sách clips hợp lệ.');
         }
 
-        DB::transaction(function () use ($manifest, $video, $events): void {
-            $clipIds = [];
-            foreach ($manifest['clips'] as $clip) {
-                $clipIds[] = $this->saveClip($video, $clip)->id;
+        $clips = DB::transaction(fn (): array => array_map(
+            fn (mixed $clip): Clip => $this->saveClip($video, $clip),
+            $manifest['clips'],
+        ));
+
+        // Make thumbnails here, in the queue worker, before the video is marked
+        // done: otherwise the first page view asks the single-process web
+        // server to run FFmpeg for every clip and video previews wait behind it.
+        foreach ($clips as $index => $clip) {
+            $this->saveProgress($video, ['stage' => 'thumbs', 'thumbs_done' => $index, 'thumbs_total' => count($clips)]);
+            try {
+                $this->thumbnails->ensure($clip);
+            } catch (\Throwable $exception) {
+                report($exception); // Optional: the web endpoint can still make it later.
             }
-            $video->update(count($manifest['clips']) > 0
+        }
+
+        DB::transaction(function () use ($clips, $manifest, $video, $events): void {
+            $video->update($clips !== []
                 ? ['status' => 'completed', 'error_message' => null]
                 : ['status' => 'no_events', 'error_message' => $this->noClipReason(count($events), $manifest)]);
-            $this->pushToTimeline($video, $clipIds);
+            $this->pushToTimeline($video, array_map(static fn (Clip $clip): int => $clip->id, $clips));
         });
     }
 
