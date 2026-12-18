@@ -23,7 +23,16 @@ final class ProjectController extends Controller
 
     public function show(Request $request, int $project): View
     {
-        return view('projects.show', ['project' => $request->user()->projects()->findOrFail($project)]);
+        // Videos are not linked to projects yet (backlog PE 1.2), so the editor
+        // library lists every clip of the signed-in user.
+        return view('projects.show', [
+            'project' => $request->user()->projects()->findOrFail($project),
+            'clips' => $request->user()->clips()
+                ->with('video:id,original_name')
+                ->orderBy('video_id')
+                ->orderBy('start_seconds')
+                ->get(['id', 'video_id', 'label', 'start_seconds', 'end_seconds']),
+        ]);
     }
 
     public function update(ProjectRequest $request, int $project): RedirectResponse

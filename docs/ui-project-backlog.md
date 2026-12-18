@@ -2,6 +2,30 @@
 
 Giao diện landing và workspace dựa trên hai mẫu của chủ dự án. Danh sách này mô tả phần chưa có dữ liệu hoặc chức năng thật; thứ tự ưu tiên là đề xuất để bàn giao tiếp, không coi các mục là đã triển khai.
 
+## Trang chi tiết project (trình dựng kiểu CapCut)
+
+Khung giao diện đã có theo mẫu: thư viện pha (lọc theo nhãn, thumbnail lấy từ khung đầu clip), trình phát, panel chi tiết, timeline 3 track.
+
+**Đã dùng chức năng thật:**
+- Xem trước từng pha và phát cả timeline theo thứ tự.
+- Thêm, kéo thả sắp xếp, xóa pha trên track Video chính.
+- Nút "Mở editor clip" để trim, caption, màu, export từng pha.
+- "Xuất video" gửi các pha theo thứ tự timeline sang chức năng ghép highlight hiện có (2–20 pha).
+
+**Hạn chế tạm thời:** timeline chỉ lưu trên trình duyệt (localStorage); thư viện hiện mọi pha của tài khoản, chưa lọc theo project.
+
+Các task còn thiếu, theo thứ tự đề xuất:
+
+- **NLE-1 — Lưu timeline trên server** theo project (thay localStorage), mở lại trên máy khác. Đi cùng PE 1.3.
+- **NLE-2 — Thư viện theo project:** chỉ hiện pha của VOD đã gắn vào project (phụ thuộc PE 1.2); nút "Upload & cắt thêm" upload thẳng vào project.
+- **NLE-3 — Trim và tách trên timeline:** kéo mép pha để cắt bớt, công cụ "Tách" tại đầu phát; xuất theo đoạn đã trim.
+- **NLE-4 — Xuất theo project:** trạng thái và file xuất hiển thị ngay trong trang project (hiện chuyển về dashboard), chọn 1080p/fps, bỏ giới hạn 20 pha nếu cần.
+- **NLE-5 — Track hiệu ứng:** slow-mo (0.5x chỉ khi VOD 60fps, 0.8x khi 30fps), rung màn hình, zoom; tối đa 2 hiệu ứng cùng lúc (Phase1-Bo-Sung-Rule).
+- **NLE-6 — Màu đồng đều:** tương phản, bão hòa, template Giật Giật / Cinematic / Hài; xem trước không cần render lại.
+- **NLE-7 — Âm thanh:** track nhạc nền từ thư viện nhạc được cấp quyền, ducking, âm lượng nhạc / tiếng game, khớp nhịp Beat-sync. Cần có tài sản nhạc trước.
+- **NLE-8 — Gợi ý thông minh:** gợi ý màu, nhạc, thứ tự pha theo loại pha; chỉ làm khi đã có NLE-5 → NLE-7.
+- **NLE-9 — Tự lưu nháp và Reset** về bản auto-cut gốc (Phase1-Bo-Sung-Rule mục 7).
+
 ## Ưu tiên cao — hoàn thiện luồng project
 
 1. **PE 1.2 — Video theo project:** upload/chọn nhiều VOD vào project; lưu quan hệ chủ sở hữu và project. Hiện upload ở dashboard đưa video vào thư viện VOD chung của tài khoản, chưa gắn project.
