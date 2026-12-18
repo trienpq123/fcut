@@ -199,12 +199,30 @@ function updateTime(){
 player.addEventListener('timeupdate',updateTime);player.addEventListener('loadedmetadata',updateTime);
 player.addEventListener('play',()=>document.querySelector('[data-play]').textContent='❚❚');
 player.addEventListener('pause',()=>document.querySelector('[data-play]').textContent='▶');
-player.addEventListener('ended',()=>{if(playIndex>=0&&playIndex<timeline.length-1)playTimeline(playIndex+1);else playIndex=-1});
-function playTimeline(index){playIndex=index;markPlaying(index);showItem(timeline[index],`Timeline ${index+1}/${timeline.length}`);player.play().catch(()=>{})}
+// Timeline playback works like an NLE playhead: start at any item and keep
+// going through the following items until the end of the main track.
+const preloader=document.createElement('video');preloader.preload='auto';preloader.muted=true;
+let timelineFinished=false;
+player.addEventListener('ended',()=>{
+    if(playIndex>=0&&playIndex<timeline.length-1){playTimeline(playIndex+1);return}
+    if(playIndex>=0){timelineFinished=true;document.querySelector('[data-mode]').textContent='Hết timeline · bấm ▶ để phát lại'}
+});
+function playTimeline(index){
+    if(index<0||index>=timeline.length)return;
+    playIndex=index;timelineFinished=false;markPlaying(index);
+    showItem(timeline[index],`Timeline ${index+1}/${timeline.length}`);
+    player.play().catch(()=>{});
+    const next=timeline[index+1];
+    if(next){const src=itemData(next).src;if(preloader.dataset.src!==src){preloader.dataset.src=src;preloader.src=src}}
+}
 document.querySelector('[data-play]').addEventListener('click',()=>{
+    if(timelineFinished&&timeline.length)return playTimeline(0);
     if(!player.paused){player.pause();return}
-    if(player.src&&player.currentTime>0&&!player.ended){player.play().catch(()=>{});return}
-    if(timeline.length)playTimeline(0);else if(current){playIndex=-1;player.play().catch(()=>{})}
+    if(timeline.length&&playIndex<0&&!current)return playTimeline(0);
+    if(player.src&&!player.ended)return player.play().catch(()=>{});
+    if(playIndex>=0)return playTimeline(playIndex+1<timeline.length?playIndex+1:0);
+    if(timeline.length)return playTimeline(0);
+    if(current)player.play().catch(()=>{});
 });
 document.querySelectorAll('[data-step]').forEach(b=>b.addEventListener('click',()=>{if(!player.src)return;player.pause();player.currentTime=Math.max(0,player.currentTime+Number(b.dataset.step)*FRAME)}));
 document.querySelector('[data-ratio]').addEventListener('click',e=>{const stage=document.querySelector('[data-stage]');stage.classList.toggle('is-vertical');e.target.textContent=stage.classList.contains('is-vertical')?'9:16':'16:9'});
@@ -212,12 +230,12 @@ document.querySelector('[data-ratio]').addEventListener('click',e=>{const stage=
 // Library: clips and source videos
 document.querySelectorAll('.nle-clip').forEach(card=>{
     const item={type:'clip',id:Number(card.dataset.clipId)};
-    card.addEventListener('click',e=>{if(e.target.closest('[data-add]'))return;playIndex=-1;showItem(item,'Pha đang chọn')});
-    card.addEventListener('keydown',e=>{if(e.key==='Enter'){playIndex=-1;showItem(item,'Pha đang chọn')}});
+    card.addEventListener('click',e=>{if(e.target.closest('[data-add]'))return;playIndex=-1;markPlaying(-1);showItem(item,'Pha đang chọn')});
+    card.addEventListener('keydown',e=>{if(e.key==='Enter'){playIndex=-1;markPlaying(-1);showItem(item,'Pha đang chọn')}});
     card.querySelector('[data-add]').addEventListener('click',()=>addItem(item));
     card.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',`clip:${item.id}`);e.dataTransfer.effectAllowed='copy'});
 });
-document.querySelectorAll('[data-preview-video]').forEach(b=>b.addEventListener('click',()=>{playIndex=-1;showItem({type:'video',id:Number(b.dataset.previewVideo)},'Video gốc')}));
+document.querySelectorAll('[data-preview-video]').forEach(b=>b.addEventListener('click',()=>{playIndex=-1;markPlaying(-1);showItem({type:'video',id:Number(b.dataset.previewVideo)},'Video gốc')}));
 document.querySelectorAll('[data-add-video]').forEach(b=>b.addEventListener('click',()=>addItem({type:'video',id:Number(b.dataset.addVideo)})));
 
 // Timeline, saved on the server with optimistic versioning.
@@ -233,16 +251,16 @@ async function persist(){
     } catch (_) { document.querySelector('[data-save-status]').textContent='Chưa lưu được — kiểm tra kết nối rồi thao tác lại'; }
 }
 function addItem(item,at=timeline.length){timeline.splice(at,0,item);save();render()}
-function markPlaying(index){track.querySelectorAll('.nle-item').forEach((el,i)=>el.classList.toggle('is-playing',i===index))}
+function markPlaying(index){track.querySelectorAll('.nle-item').forEach((el,i)=>{el.classList.toggle('is-playing',i===index);if(i===index)el.scrollIntoView({block:'nearest',inline:'nearest'})})}
 function render(){
     track.querySelectorAll('.nle-item').forEach(el=>el.remove());
     document.querySelector('[data-track-empty]').hidden=timeline.length>0;
     timeline.forEach((item,index)=>{
         const el=document.createElement('div');const seconds=itemSeconds(item);
-        el.className='nle-item'+(item.type==='video'?' is-source':'')+(item.type==='clip'&&HOT.includes(itemData(item).label)?' is-hot':'')+(selectedItem===index?' is-selected':'');
+        el.className='nle-item'+(item.type==='video'?' is-source':'')+(item.type==='clip'&&HOT.includes(itemData(item).label)?' is-hot':'')+(selectedItem===index?' is-selected':'')+(playIndex===index?' is-playing':'');
         el.style.width=`${Math.max(64,(seconds??VIDEO_PLACEHOLDER_SECONDS)*PX_PER_SECOND)}px`;el.draggable=true;el.tabIndex=0;el.dataset.index=index;
         const b=document.createElement('b');b.textContent=itemTitle(item);const s=document.createElement('small');s.textContent=seconds===null?'chưa cắt':`${seconds.toFixed(1)}s`;el.append(b,s);
-        el.addEventListener('click',()=>{selectedItem=index;playIndex=-1;render();showItem(item,`Pha ${index+1}/${timeline.length} trên timeline`)});
+        el.addEventListener('click',()=>{selectedItem=index;render();playTimeline(index)});
         el.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',`move:${index}`);e.dataTransfer.effectAllowed='move'});
         track.append(el);
     });
