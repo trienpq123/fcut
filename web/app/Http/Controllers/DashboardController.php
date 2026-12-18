@@ -30,8 +30,9 @@ final class DashboardController extends Controller
     {
         $videos = $request->user()->videos()->with(['clips' => fn ($query) => $query->latest()])->latest()->get();
         $highlights = $request->user()->highlights()->latest()->get();
+        $projects = $request->user()->projects()->latest()->get();
 
-        return view('dashboard', compact('videos', 'highlights'));
+        return view('dashboard', compact('videos', 'highlights', 'projects'));
     }
 
     public function upload(UploadVodRequest $request): RedirectResponse

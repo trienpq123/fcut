@@ -1,34 +1,16 @@
 <!doctype html>
-<html lang="vi">
-<head>
-    <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Đăng nhập · Tử Chiến Clips</title>
-    <link rel="stylesheet" href="{{ asset('app.css') }}">
-</head>
-<body class="auth-page">
-    <main class="auth-shell">
-        <section class="brand-lockup"><span class="eyebrow">TỬ CHIẾN CLIPS</span><h1>Giữ pha hay,<br><em>xem lại thật.</em></h1><p>Upload VOD Free Fire, chờ worker quan sát rồi mở các clip review.</p></section>
-        <section class="auth-card" aria-labelledby="login-title">
-            <div class="card-heading"><span class="step-dot">01</span><h2 id="login-title">Đăng nhập</h2></div>
-            @if ($errors->any())<div class="alert alert-error" role="alert">{{ $errors->first() }}</div>@endif
-            <form method="post" action="{{ route('login.store') }}" class="stack-form">
-                @csrf
-                <label>Email<input type="email" name="email" value="{{ old('email') }}" required autocomplete="email"></label>
-                <label>Mật khẩu<input type="password" name="password" required autocomplete="current-password"></label>
-                <label class="check-row"><input type="checkbox" name="remember" value="1"> Giữ đăng nhập</label>
-                <button class="button button-primary" type="submit">Vào workspace</button>
-            </form>
-            <details class="register-panel"><summary>Tạo tài khoản local</summary>
-                <form method="post" action="{{ route('register') }}" class="stack-form">
-                    @csrf
-                    <label>Tên hiển thị<input type="text" name="name" required autocomplete="name"></label>
-                    <label>Email<input type="email" name="email" required autocomplete="email"></label>
-                    <label>Mật khẩu<input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
-                    <label>Nhập lại mật khẩu<input type="password" name="password_confirmation" required minlength="8" autocomplete="new-password"></label>
-                    <button class="button button-secondary" type="submit">Tạo tài khoản</button>
-                </form>
-            </details>
-        </section>
-    </main>
-</body>
-</html>
+<html lang="vi" data-theme="light">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tử Chiến Clips · Từ VOD đến highlight</title><link rel="stylesheet" href="{{ asset('app.css') }}"></head>
+<body class="redesign-page">
+<header class="site-nav"><a class="site-logo" href="{{ route('login') }}"><span aria-hidden="true">✦</span> TỬ CHIẾN CLIPS</a><nav aria-label="Điều hướng"><a href="#cach-dung">Cách hoạt động</a><a href="#dang-nhap">Đăng nhập</a><a class="site-button site-button-primary" href="#dang-ky">Tạo tài khoản</a><button class="theme-button" type="button" data-theme-toggle aria-label="Đổi giao diện sáng tối">◐</button></nav></header>
+<main class="site-main">
+    <section class="landing-hero">
+        <div class="landing-copy"><span class="site-badge">Dành cho Free Fire Tử Chiến</span><h1>Biến VOD thành<br>những pha đáng nhớ.</h1><p>Chọn video, tìm những khoảnh khắc đáng xem và chỉnh sửa clip theo cách của bạn.</p><div class="landing-actions"><a class="site-button site-button-primary" href="#dang-ky">Bắt đầu miễn phí <span aria-hidden="true">↗</span></a><a class="site-button site-button-outline" href="#cach-dung">Xem cách hoạt động</a></div><p class="landing-note">Các pha được phát hiện là gợi ý; hãy xem lại trước khi sử dụng.</p></div>
+        <div class="landing-preview" aria-label="Minh họa không gian dựng highlight"><div class="preview-screen"><div class="preview-topline"><span class="site-badge">TỬ CHIẾN CLIPS</span><span>KHÔNG GIAN HIGHLIGHT</span></div><div class="preview-crosshair" aria-hidden="true"><span></span></div><p>Những khoảnh khắc của bạn,<br><strong>trong một project.</strong></p></div><div class="preview-timeline" aria-hidden="true"><span></span><span></span><span></span><span></span></div></div>
+    </section>
+    <section id="cach-dung" class="landing-steps"><p class="site-kicker">QUY TRÌNH DỰNG CLIP</p><h2>Từ video đến highlight</h2><div class="steps-grid"><article><span>01</span><h3>Upload VOD & cắt nhanh</h3><p>Đưa video vào và xem các pha được hệ thống gợi ý.</p></article><article><span>02</span><h3>Chỉnh từng clip</h3><p>Chọn caption, màu sắc và khoảng thời gian muốn giữ.</p></article><article><span>03</span><h3>Ghép và xuất</h3><p>Sắp xếp clip rồi xuất video highlight để tải về.</p></article></div></section>
+    <section id="dang-nhap" class="landing-auth"><div><p class="site-kicker">BẮT ĐẦU</p><h2>Vào workspace của bạn</h2><p>Đăng nhập để quản lý project và những clip đã tạo.</p></div><div class="auth-card"><h2>Đăng nhập</h2>@if ($errors->any())<div class="alert alert-error" role="alert">{{ $errors->first() }}</div>@endif<form method="post" action="{{ route('login.store') }}" class="stack-form">@csrf<label>Email<input type="email" name="email" value="{{ old('email') }}" required autocomplete="email"></label><label>Mật khẩu<input type="password" name="password" required autocomplete="current-password"></label><label class="check-row"><input type="checkbox" name="remember" value="1"> Giữ đăng nhập</label><button class="site-button site-button-primary" type="submit">Đăng nhập</button></form><details id="dang-ky" class="register-panel" @if ($errors->any() && old('name')) open @endif><summary>Chưa có tài khoản? Đăng ký</summary><form method="post" action="{{ route('register') }}" class="stack-form">@csrf<label>Tên hiển thị<input type="text" name="name" value="{{ old('name') }}" required autocomplete="name"></label><label>Email<input type="email" name="email" required autocomplete="email"></label><label>Mật khẩu<input type="password" name="password" required minlength="8" autocomplete="new-password"></label><label>Nhập lại mật khẩu<input type="password" name="password_confirmation" required minlength="8" autocomplete="new-password"></label><button class="site-button site-button-primary" type="submit">Tạo tài khoản</button></form></details></div></section>
+</main>
+<footer class="site-footer"><span><b>✦</b> TỬ CHIẾN CLIPS</span><span>Không gian highlight Free Fire</span><a href="#dang-nhap">Đăng nhập</a></footer>
+<script>const root=document.documentElement;const saved=localStorage.getItem('theme');if(saved)root.dataset.theme=saved;document.querySelector('[data-theme-toggle]').addEventListener('click',()=>{const next=root.dataset.theme==='dark'?'light':'dark';root.dataset.theme=next;localStorage.setItem('theme',next)});document.querySelectorAll('a[href="#dang-ky"]').forEach(link=>link.addEventListener('click',()=>{document.querySelector('#dang-ky').open=true;}));</script>
+</body></html>
