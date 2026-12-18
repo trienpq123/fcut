@@ -2,7 +2,7 @@
 
 Các tệp TOML trong thư mục này định nghĩa vai trò Codex dùng lại khi điều phối task: `laravel`, `video_worker`, `giao_dien`, `docker` và `kiem_thu_thu_cong`. Đây là cấu hình vai trò, không phải các agent luôn chạy. Phân công theo task thực tế và phạm vi WBS; không cần dùng tất cả cho mỗi việc.
 
-Một agent điều phối nhận yêu cầu, chọn vai trò chuyên môn phù hợp, giao phạm vi không chồng lấn và tổng hợp kết quả để chịu trách nhiệm chung với chủ dự án. Cách giao việc, theo dõi và xử lý PR được quy định tại `docs/workflow.md`; vai trò chuyên môn không tự mở rộng quyền hoặc thay đổi quy tắc kiểm thử. Nếu môi trường không hỗ trợ tạo agent, điều phối viên thực hiện theo vai trò phù hợp và báo rõ.
+Một agent điều phối nhận yêu cầu, chọn vai trò chuyên môn phù hợp, giao phạm vi không chồng lấn và tổng hợp kết quả để chịu trách nhiệm chung với chủ dự án. Mặc định các agent cùng làm trong một workspace trên branch của task; điều phối viên quản lý branch và dọn branch đã merge khi an toàn. Cách giao việc, theo dõi và xử lý PR được quy định tại `docs/workflow.md`; vai trò chuyên môn không tự mở rộng quyền hoặc thay đổi quy tắc kiểm thử. Nếu môi trường không hỗ trợ tạo agent, điều phối viên thực hiện theo vai trò phù hợp và báo rõ.
 
 Mọi agent phải tuân thủ `AGENTS.md`, `docs/coding-guidelines.md` và `docs/workflow.md`. Chủ dự án tự test; agent chỉ chuẩn bị case thủ công, không chạy hoặc viết test tự động. Mỗi task phát triển có PR riêng theo quy trình dự án.
 
