@@ -24,6 +24,7 @@ Route::middleware('auth')->group(function (): void {
     Route::put('/projects/{project}', [ProjectController::class, 'update'])->whereNumber('project')->name('projects.update');
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
     Route::post('/vods', [DashboardController::class, 'upload'])->name('vods.store');
+    Route::post('/vods/{video}/retry', [DashboardController::class, 'retryVideo'])->name('vods.retry');
     Route::get('/clips/{clip}/file', [DashboardController::class, 'download'])->name('clips.file');
     Route::get('/clips/{clip}/edit', [DashboardController::class, 'edit'])->name('clips.edit');
     Route::put('/clips/{clip}/edit', [DashboardController::class, 'update'])->name('clips.update');

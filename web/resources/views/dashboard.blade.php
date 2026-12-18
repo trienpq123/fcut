@@ -17,6 +17,10 @@
     <section class="library"><div class="section-head"><div><span class="section-kicker">LIBRARY</span><h2>VOD & clip đã tạo</h2></div><span class="count">{{ $videos->count() }} VOD</span></div>
         @forelse ($videos as $video)
         <article class="vod-card"><div class="vod-meta"><div><h3>{{ $video->original_name }}</h3><p>Đăng {{ $video->created_at->format('d/m/Y H:i') }} · {{ $video->event_count ?? '—' }} candidate</p></div><span class="status status-{{ $video->status }}">{{ ['queued'=>'Đang chờ','processing'=>'Đang xử lý','completed'=>'Hoàn thành','no_events'=>'Không có pha quan sát được','error'=>'Lỗi'][$video->status] ?? $video->status }}</span></div>@if ($video->status === 'error')<p class="error-detail">{{ $video->error_message }}</p>@elseif ($video->status === 'no_events')<p class="empty-note">Worker không quan sát được tín hiệu đủ mạnh; không tự bịa clip.</p>@elseif ($video->clips->isNotEmpty())<div class="clip-grid">@foreach ($video->clips as $clip)<a class="clip-card" href="{{ route('clips.edit', $clip) }}"><span class="clip-label">{{ $clip->label ?: 'Candidate' }} · review</span><strong>{{ number_format($clip->start_seconds, 1) }}–{{ number_format($clip->end_seconds, 1) }}s</strong><small>Mở editor review ↗</small></a>@endforeach</div>@else<p class="empty-note">{{ $video->status === 'queued' ? 'Đang xếp hàng xử lý…' : 'Worker đang tạo clip…' }}</p>@endif</article>
+        @if ($video->status === 'error')
+            <form method="post" action="{{ route('vods.retry', $video) }}">@csrf<button class="button button-secondary" type="submit">Thử cắt lại</button></form>
+            @if ($video->clips->isNotEmpty())<p class="field-help">Các clip từ lần trước vẫn được giữ; lần thử lại có thể tạo thêm clip trùng.</p>@endif
+        @endif
         @empty
             <div class="empty-state"><span class="empty-icon">＋</span><h3>Chưa có VOD nào</h3><p>Chọn một video ở trên để bắt đầu.</p></div>
         @endforelse
