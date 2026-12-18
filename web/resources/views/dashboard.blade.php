@@ -66,8 +66,8 @@ async function updateProgress(element){
             else if(p.stage==='scan'){
                 const total=Number(p.total_seconds)>0?` / khoảng ${videoTime(p.total_seconds)}`:'';
                 const speed=Number(p.elapsed_seconds)>0?` · tốc độ trung bình ${(Number(p.scanned_seconds)/Number(p.elapsed_seconds)).toFixed(2)}×`:'';
-                element.textContent=`Đã quét ${videoTime(p.scanned_seconds)}${total} video · đã chạy ${videoTime(p.elapsed_seconds)}${speed} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR ${videoTime(p.ocr_seconds)} (${p.ocr_calls||0} lượt). Thời lượng nguồn là ước tính; tốc độ tính cả thời gian đọc audio, OCR nằm trong thời gian quét.`;
-            } else if(p.stage==='confirm')element.textContent=`Đang xác minh candidate ${p.candidates_done||0}/${p.candidates_total||0} · đã chạy ${videoTime(p.elapsed_seconds)} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR tổng ${videoTime(p.ocr_seconds)}.`;
+                element.textContent=`Đã quét ${videoTime(p.scanned_seconds)}${total} video · đã chạy ${videoTime(p.elapsed_seconds)}${speed} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR cộng dồn ${videoTime(p.ocr_seconds)} (${p.ocr_calls||0} lượt, ${p.workers||1} tiến trình song song). Thời lượng nguồn là ước tính; tốc độ tính cả thời gian đọc audio; OCR cộng dồn các tiến trình nên có thể lớn hơn thời gian quét.`;
+            } else if(p.stage==='confirm')element.textContent=`Đang xác minh candidate ${p.candidates_done||0}/${p.candidates_total||0} · đã chạy ${videoTime(p.elapsed_seconds)} · đọc audio ${videoTime(p.audio_seconds)} · quét ${videoTime(p.scan_seconds)} · OCR cộng dồn ${videoTime(p.ocr_seconds)}.`;
             else if(p.stage==='cut')element.textContent='Đã quét xong; đang cắt clip.';
             else element.textContent='Worker đang chuẩn bị video.';
         }

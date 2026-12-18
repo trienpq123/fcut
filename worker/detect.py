@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +31,15 @@ OCR_DEDUPLICATION_SECONDS = 1.5
 OCR_NEIGHBOUR_FRAMES = (-1, 0, 1)
 AUDIO_SAMPLE_RATE = 16_000
 LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
+# Long VODs are scanned as independent chunks so decoding and Tesseract can
+# use several CPU cores.  Two minutes keeps per-chunk seek overhead small
+# while still giving regular progress updates.
+SCAN_CHUNK_SECONDS = 120.0
+
+
+def default_workers() -> int:
+    """Leave one core for the web/queue process; cap to limit RAM usage."""
+    return max(1, min(6, (os.cpu_count() or 2) - 1))
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,6 +64,12 @@ def parse_args() -> argparse.Namespace:
         choices=LAYOUTS,
         default="auto",
         help="Profile vùng OCR: auto, top-right, center-top hoặc lower-center (mặc định: auto)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=default_workers(),
+        help="Số tiến trình quét/OCR song song (mặc định: số CPU - 1, tối đa 6; 1 = tuần tự)",
     )
     return parser.parse_args()
 
@@ -373,10 +389,9 @@ def read_neighbour_frames(
 def confirm_candidate(
     video_path: Path,
     candidate: dict[str, Any],
-    fps: float,
     pytesseract: Any,
     cv2: Any,
-    audio_samples: Any | None,
+    audio: dict[str, Any],
     layout: str,
     metrics: dict[str, float],
 ) -> dict[str, Any]:
@@ -410,7 +425,6 @@ def confirm_candidate(
         item["candidate_observed"] or item["visual_hint"] for item in damage_signals
     )
     damage_visual_hint = any(item["visual_hint"] for item in damage_signals)
-    audio = audio_transient(audio_samples, candidate["timestamp"])
     signals = {
         "ocr": {
             "observed": ocr_observed,
@@ -472,14 +486,7 @@ def timed_ocr(metrics: dict[str, float], function: Any, *args: Any) -> Any:
         metrics["ocr_calls"] += 1
 
 
-def detect_events(
-    video_path: Path,
-    sample_fps: float = 5.0,
-    tesseract_cmd: str | None = None,
-    layout: str = "auto",
-    progress: bool = False,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Phát hiện event OCR và gắn trạng thái 2/3 cùng bằng chứng tín hiệu."""
+def load_modules(tesseract_cmd: str | None) -> tuple[Any, Any]:
     try:
         import cv2
         import pytesseract
@@ -487,14 +494,144 @@ def detect_events(
         raise RuntimeError(
             "Thiếu dependency Python; hãy cài worker/requirements-detect.txt"
         ) from exc
-
     if tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+    return cv2, pytesseract
+
+
+def new_metrics() -> dict[str, float]:
+    return {"ocr_seconds": 0.0, "ocr_calls": 0}
+
+
+def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
+    """Quét một đoạn frame [start, end); end=None nghĩa là tới hết video.
+
+    Chạy được trong tiến trình con nên chỉ nhận/trả dữ liệu pickle được.
+    """
+    cv2, pytesseract = load_modules(job["tesseract_cmd"])
+    start, end = job["start"], job["end"]
+    frame_step, fps, layout = job["frame_step"], job["fps"], job["layout"]
+    metrics = new_metrics()
+    candidates: list[dict[str, Any]] = []
+    frames_read = 0
+    frame_index = start
+    frame_shape: tuple[int, int] | None = None
+    capture = cv2.VideoCapture(job["video"])
+    if not capture.isOpened():
+        raise RuntimeError(f"Không mở được video: {job['video']}")
+    try:
+        if start > 0:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, start)
+        while end is None or frame_index < end:
+            if not capture.grab():
+                break
+            frames_read += 1
+            if frame_index % frame_step != 0:
+                frame_index += 1
+                continue
+            ok, frame = capture.retrieve()
+            if not ok:
+                raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
+            if frame_shape is None:
+                frame_shape = frame.shape[:2]
+            # Cheap geometry/color screening first; Tesseract and OCR damage
+            # are reserved for frames that can plausibly contain an event.
+            # These hints never become evidence by themselves.
+            knock_hint = knock_icon_signal(frame, cv2)
+            red_hint = red_damage_visual_hint(frame, cv2)
+            if not (knock_hint["observed"] or red_hint["observed"]):
+                frame_index += 1
+                continue
+            labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
+            for label in labels:
+                candidates.append(
+                    {
+                        "event": label,
+                        "timestamp": frame_index / fps,
+                        "frame": frame_index,
+                        "text": text,
+                        "scan_ocr": (labels, text),
+                    }
+                )
+            # Keep a separate knock candidate when icon and an independent
+            # red-number/shape hint overlap. Both remain uncertain and never
+            # count as kill/2-of-3.
+            damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract) if knock_hint["observed"] else None
+            if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
+                candidates.append(
+                    {
+                        "event": "Knock",
+                        "timestamp": frame_index / fps,
+                        "frame": frame_index,
+                        "text": text,
+                        "scan_ocr": (labels, text),
+                        "scan_damage": damage,
+                    }
+                )
+            frame_index += 1
+    finally:
+        capture.release()
+    return {
+        "candidates": candidates,
+        "frames_read": frames_read,
+        "end_frame": frame_index,
+        "frame_shape": frame_shape,
+        "metrics": metrics,
+    }
+
+
+def confirm_job(job: dict[str, Any]) -> dict[str, Any]:
+    cv2, pytesseract = load_modules(job["tesseract_cmd"])
+    metrics = new_metrics()
+    event = confirm_candidate(
+        Path(job["video"]),
+        job["candidate"],
+        pytesseract,
+        cv2,
+        job["audio"],
+        job["layout"],
+        metrics,
+    )
+    return {"event": event, "metrics": metrics}
+
+
+def run_jobs(function: Any, jobs: list[dict[str, Any]], workers: int) -> Any:
+    """Chạy job theo thứ tự đầu vào; nhiều worker dùng process pool spawn."""
+    if workers <= 1 or len(jobs) <= 1:
+        for job in jobs:
+            yield function(job)
+        return
+    import multiprocessing
+
+    # spawn avoids forking a process that already holds OpenCV/FFmpeg state.
+    with multiprocessing.get_context("spawn").Pool(min(workers, len(jobs))) as pool:
+        yield from pool.imap(function, jobs)
+
+
+def detect_events(
+    video_path: Path,
+    sample_fps: float = 5.0,
+    tesseract_cmd: str | None = None,
+    layout: str = "auto",
+    progress: bool = False,
+    workers: int = 1,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Phát hiện event OCR và gắn trạng thái 2/3 cùng bằng chứng tín hiệu."""
+    cv2, _ = load_modules(tesseract_cmd)
+    # Tesseract's own OpenMP threads compete with parallel worker processes
+    # and are slower on small images; one thread per call is recommended for
+    # parallel use.  An explicit value from the environment is respected.
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     started = time.monotonic()
-    metrics = {"ocr_seconds": 0.0, "ocr_calls": 0}
+    metrics = new_metrics()
+
     def emit(stage: str, **values: Any) -> None:
         if progress:
-            print("FCUT_PROGRESS " + json.dumps({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 1), **metrics, **values}), file=sys.stderr, flush=True)
+            print("FCUT_PROGRESS " + json.dumps({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 1), "workers": workers, **metrics, **values}), file=sys.stderr, flush=True)
+
+    def add_metrics(values: dict[str, float]) -> None:
+        metrics["ocr_seconds"] += values["ocr_seconds"]
+        metrics["ocr_calls"] += values["ocr_calls"]
 
     emit("audio")
     audio_started = time.monotonic()
@@ -503,87 +640,55 @@ def detect_events(
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"Không mở được video: {video_path}")
-
     fps = float(capture.get(cv2.CAP_PROP_FPS))
+    total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    capture.release()
     if fps <= 0:
-        capture.release()
         raise RuntimeError("Không đọc được FPS của video")
 
     frame_step = max(1, round(fps / sample_fps))
-    total_frames = float(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     total_seconds = total_frames / fps if total_frames > 0 else None
-    last_progress = 0.0
-    candidates: list[dict[str, Any]] = []
-    frame_index = 0
-    frames_read = 0
-    frame_width: int | None = None
-    frame_height: int | None = None
-    scan_started = time.monotonic()
-    try:
-        while True:
-            if not capture.grab():
-                break
-            frames_read += 1
-            if time.monotonic() - last_progress >= 2:
-                emit("scan", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, scan_seconds=round(time.monotonic() - scan_started, 1))
-                last_progress = time.monotonic()
-            if frame_index % frame_step != 0:
-                frame_index += 1
-                continue
-            ok, frame = capture.retrieve()
-            if not ok:
-                raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
-            if frame_width is None:
-                frame_height, frame_width = frame.shape[:2]
-            if frame_index % frame_step == 0:
-                # Cheap geometry/color screening first; Tesseract and OCR
-                # damage are reserved for frames that can plausibly contain
-                # an event.  These hints never become evidence by themselves.
-                knock_hint = knock_icon_signal(frame, cv2)
-                red_hint = red_damage_visual_hint(frame, cv2)
-                if not (knock_hint["observed"] or red_hint["observed"]):
-                    frame_index += 1
-                    continue
-                labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
-                for label in labels:
-                    candidates.append(
-                        {
-                            "event": label,
-                            "timestamp": frame_index / fps,
-                            "frame": frame_index,
-                            "text": text,
-                            "scan_ocr": (labels, text),
-                        }
-                    )
-                # Keep a separate knock candidate when icon and an independent
-                # red-number/shape hint overlap. Both remain uncertain and
-                # never count as kill/2-of-3.
-                damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract) if knock_hint["observed"] else None
-                if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
-                    candidates.append(
-                        {
-                            "event": "Knock",
-                            "timestamp": frame_index / fps,
-                            "frame": frame_index,
-                            "text": text,
-                            "scan_ocr": (labels, text),
-                            "scan_damage": damage,
-                        }
-                    )
-            frame_index += 1
-        if frames_read == 0:
-            raise RuntimeError("Không đọc được frame nào từ video")
-    finally:
-        capture.release()
+    # Chunk boundaries are multiples of frame_step, so the sampled frames are
+    # the same grid as a sequential scan.  The last chunk always reads to EOF
+    # because container frame counts are only estimates.  Chunks are also used
+    # with one worker so progress is still reported per chunk.
+    chunk_frames = frame_step * max(1, round(SCAN_CHUNK_SECONDS * fps / frame_step))
+    if total_frames <= chunk_frames:
+        bounds: list[tuple[int, int | None]] = [(0, None)]
+    else:
+        starts = list(range(0, total_frames, chunk_frames))
+        bounds = [(s, s + chunk_frames) for s in starts[:-1]] + [(starts[-1], None)]
+    common = {
+        "video": str(video_path),
+        "tesseract_cmd": tesseract_cmd,
+        "layout": layout,
+    }
+    scan_jobs = [
+        {**common, "start": s, "end": e, "frame_step": frame_step, "fps": fps}
+        for s, e in bounds
+    ]
 
+    candidates: list[dict[str, Any]] = []
+    frames_read = 0
+    last_frame = 0
+    frame_shape: tuple[int, int] | None = None
+    scan_started = time.monotonic()
+    emit("scan", scanned_seconds=0, total_seconds=total_seconds, scan_seconds=0)
+    for result in run_jobs(scan_chunk, scan_jobs, workers):
+        candidates.extend(result["candidates"])
+        frames_read += result["frames_read"]
+        last_frame = max(last_frame, result["end_frame"])
+        frame_shape = frame_shape or result["frame_shape"]
+        add_metrics(result["metrics"])
+        emit("scan", scanned_seconds=round(last_frame / fps, 1), total_seconds=total_seconds, scan_seconds=round(time.monotonic() - scan_started, 1))
+    if frames_read == 0:
+        raise RuntimeError("Không đọc được frame nào từ video")
     metrics["scan_seconds"] = round(time.monotonic() - scan_started, 1)
-    events: list[dict[str, Any]] = []
+
+    # Deduplicate before the expensive confirmation, same rule as before.
+    selected: list[dict[str, Any]] = []
     last_seen: dict[str, float] = {}
-    emit("confirm", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, candidates_done=0, candidates_total=len(candidates))
-    for candidate_index, candidate in enumerate(candidates):
-        if time.monotonic() - last_progress >= 2:
-            emit("confirm", scanned_seconds=round(frame_index / fps, 1), total_seconds=total_seconds, candidates_done=candidate_index, candidates_total=len(candidates))
-            last_progress = time.monotonic()
+    for candidate in candidates:
         previous_seen = last_seen.get(candidate["event"])
         last_seen[candidate["event"]] = candidate["timestamp"]
         if (
@@ -592,19 +697,28 @@ def detect_events(
             < OCR_DEDUPLICATION_SECONDS
         ):
             continue
-        events.append(
-            confirm_candidate(
-                video_path,
-                candidate,
-                fps,
-                pytesseract,
-                cv2,
-                audio_samples,
-                layout,
-                metrics,
-            )
-        )
+        selected.append(candidate)
 
+    confirm_jobs = [
+        {
+            **common,
+            "candidate": candidate,
+            "audio": audio_transient(audio_samples, candidate["timestamp"]),
+        }
+        for candidate in selected
+    ]
+    scanned_seconds = round(last_frame / fps, 1)
+    events: list[dict[str, Any]] = []
+    last_progress = 0.0
+    emit("confirm", scanned_seconds=scanned_seconds, total_seconds=total_seconds, candidates_done=0, candidates_total=len(selected))
+    for result in run_jobs(confirm_job, confirm_jobs, workers):
+        events.append(result["event"])
+        add_metrics(result["metrics"])
+        if time.monotonic() - last_progress >= 2:
+            emit("confirm", scanned_seconds=scanned_seconds, total_seconds=total_seconds, candidates_done=len(events), candidates_total=len(selected))
+            last_progress = time.monotonic()
+
+    frame_height, frame_width = frame_shape if frame_shape else (None, None)
     return events, {
         "audio_available": audio_samples is not None,
         "audio_note": audio_error,
@@ -620,6 +734,7 @@ def detect_events(
         "layout": layout,
         "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
         "uncertain_events_kept": True,
+        "workers": workers,
     }
 
 
@@ -627,6 +742,9 @@ def main() -> int:
     args = parse_args()
     if args.sample_fps <= 0:
         print("--sample-fps phải lớn hơn 0", file=sys.stderr)
+        return 2
+    if args.workers < 1:
+        print("--workers phải lớn hơn hoặc bằng 1", file=sys.stderr)
         return 2
     if not args.video.is_file():
         print(f"Không tìm thấy video: {args.video}", file=sys.stderr)
@@ -639,6 +757,7 @@ def main() -> int:
             args.tesseract_cmd,
             args.layout,
             args.progress,
+            args.workers,
         )
     except Exception as exc:  # noqa: BLE001 - CLI cần đưa mọi lỗi ra stderr.
         print(f"Lỗi detect: {exc}", file=sys.stderr)
