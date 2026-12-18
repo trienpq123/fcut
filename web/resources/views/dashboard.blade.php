@@ -23,16 +23,13 @@
         @endforelse
     </section>
     <section id="highlight" class="highlight-panel" aria-labelledby="highlight-title">
-        <div class="section-head"><div><span class="section-kicker">HIGHLIGHT / 2.4</span><h2 id="highlight-title">Ghép nhiều clip</h2></div><span class="count">Giữ thứ tự bạn nhập</span></div>
-        <p class="field-help">Chọn từ hai clip của tài khoản này, nhập số thứ tự rồi ghép thành một file mới. Worker ưu tiên bản export đã hoàn thành; clip chưa export dùng bản gốc.</p>
-        <form method="post" action="{{ route('highlights.store') }}" class="highlight-form">
+        <div class="section-head"><div><span class="section-kicker">HIGHLIGHT / 2.4</span><h2 id="highlight-title">Ghép nhiều clip</h2></div><span class="count">Giữ thứ tự bạn chọn</span></div>
+        <p class="field-help">Bấm <b>＋ Ghép</b> trên thẻ clip để thêm vào danh sách, sắp xếp bằng ↑ ↓ rồi ghép thành một file mới (2–20 clip). Worker ưu tiên bản export đã hoàn thành; clip chưa export dùng bản gốc.</p>
+        <form method="post" action="{{ route('highlights.store') }}" class="merge-form" data-merge-form>
             @csrf
-            @foreach ($videos as $video)
-                @foreach ($video->clips as $clip)
-                    <label class="highlight-choice"><input type="checkbox" name="clip_ids[]" value="{{ $clip->id }}"><span>{{ $video->original_name }} · {{ $clip->label ?: 'Candidate' }} · {{ number_format($clip->start_seconds, 1) }}–{{ number_format($clip->end_seconds, 1) }}s</span><input type="number" name="order[{{ $clip->id }}]" min="1" max="20" value="{{ $loop->parent->index + $loop->index + 1 }}" aria-label="Thứ tự clip {{ $clip->id }}"></label>
-                @endforeach
-            @endforeach
-            <button class="button button-primary" type="submit">Ghép highlight ↗</button>
+            <p class="merge-empty" data-merge-empty>Chưa chọn clip nào.</p>
+            <ol class="merge-list" data-merge-list></ol>
+            <div class="merge-actions"><span class="merge-count" data-merge-count>0 clip</span><button class="site-button site-button-outline site-button-small" type="button" data-merge-clear>Bỏ chọn hết</button><button class="site-button site-button-primary site-button-small" type="submit" data-merge-submit disabled>Ghép highlight ↗</button></div>
         </form>
         @if ($highlights->isNotEmpty())
             <div class="highlight-results">
@@ -82,6 +79,37 @@ async function updateProgress(element){
     if(!done)setTimeout(()=>updateProgress(element),5000);
 }
 document.querySelectorAll('[data-progress-url]').forEach(updateProgress);
+// Quick preview: swap the thumbnail for the clip video in place.
+document.querySelectorAll('[data-play-src]').forEach(button=>button.addEventListener('click',()=>{
+    const thumb=button.closest('.clip-thumb');const video=document.createElement('video');
+    video.src=button.dataset.playSrc;video.controls=true;video.autoplay=true;video.playsInline=true;
+    thumb.replaceChildren(video);video.focus();
+}));
+// Highlight selection tray (kept in this browser until merged).
+const MERGE_KEY='fcut-merge-selection';
+const mergeButtons=[...document.querySelectorAll('[data-merge-add]')];
+const known=new Map(mergeButtons.map(b=>[Number(b.dataset.mergeAdd),b.dataset.mergeLabel]));
+let merge=(JSON.parse(localStorage.getItem(MERGE_KEY)||'[]')).filter(id=>known.has(id));
+function renderMerge(){
+    localStorage.setItem(MERGE_KEY,JSON.stringify(merge));
+    const list=document.querySelector('[data-merge-list]');list.replaceChildren();
+    merge.forEach((id,index)=>{
+        const li=document.createElement('li');const span=document.createElement('span');span.textContent=known.get(id);li.append(span);
+        for(const [text,label,fn] of [['↑','Đưa lên',()=>{if(index>0){[merge[index-1],merge[index]]=[merge[index],merge[index-1]]}}],['↓','Đưa xuống',()=>{if(index<merge.length-1){[merge[index+1],merge[index]]=[merge[index],merge[index+1]]}}],['✕','Bỏ khỏi danh sách',()=>{merge.splice(index,1)}]]){
+            const b=document.createElement('button');b.type='button';b.textContent=text;b.setAttribute('aria-label',label);b.addEventListener('click',()=>{fn();renderMerge()});li.append(b);
+        }
+        for(const [name,value] of [['clip_ids[]',id],[`order[${id}]`,index+1]]){const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;li.append(input)}
+        list.append(li);
+    });
+    document.querySelector('[data-merge-empty]').hidden=merge.length>0;
+    document.querySelector('[data-merge-count]').textContent=`${merge.length} clip${merge.length&&(merge.length<2||merge.length>20)?' · cần 2–20 clip':''}`;
+    document.querySelector('[data-merge-submit]').disabled=merge.length<2||merge.length>20;
+    mergeButtons.forEach(b=>{const on=merge.includes(Number(b.dataset.mergeAdd));b.setAttribute('aria-pressed',String(on));b.textContent=on?'✓ Đã chọn':'＋ Ghép'});
+}
+mergeButtons.forEach(b=>b.addEventListener('click',()=>{const id=Number(b.dataset.mergeAdd);const at=merge.indexOf(id);if(at>=0)merge.splice(at,1);else merge.push(id);renderMerge()}));
+document.querySelector('[data-merge-clear]').addEventListener('click',()=>{merge=[];renderMerge()});
+document.querySelector('[data-merge-form]').addEventListener('submit',()=>localStorage.removeItem(MERGE_KEY));
+renderMerge();
 const search=document.querySelector('[data-project-search]');
 if(search){search.addEventListener('input',()=>{
     const query=search.value.trim().toLowerCase();let shown=0;

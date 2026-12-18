@@ -49,8 +49,8 @@
                 @foreach ($clips as $clip)
                     @php($label = $clip->label ?: 'Candidate')
                     <article class="nle-clip {{ in_array($label, $hotLabels, true) ? 'is-hot' : '' }}" draggable="true" data-clip-id="{{ $clip->id }}" data-label="{{ $label }}" tabindex="0" aria-label="{{ $label }} {{ number_format($clip->start_seconds, 1) }}–{{ number_format($clip->end_seconds, 1) }} giây">
-                        <div class="nle-thumb"><video muted playsinline preload="none" data-thumb="{{ route('clips.file', $clip) }}#t=0.5"></video><span class="nle-tag">{{ $label }}</span></div>
-                        <div class="nle-clip-meta"><strong>{{ number_format($clip->start_seconds, 1) }}–{{ number_format($clip->end_seconds, 1) }}s</strong><small>{{ $clip->video?->original_name }}</small></div>
+                        <div class="nle-thumb"><img src="{{ route('clips.thumb', $clip) }}" alt="" loading="lazy" decoding="async" onerror="this.remove()"><span class="nle-tag">{{ mb_strtoupper($label) }}</span><span class="nle-thumb-time">{{ number_format($clip->end_seconds - $clip->start_seconds, 1, ',', '.') }}s</span></div>
+                        <div class="nle-clip-meta"><strong>{{ number_format($clip->start_seconds, 1, ',', '.') }}–{{ number_format($clip->end_seconds, 1, ',', '.') }}s</strong><small>{{ $clip->video?->original_name }} · {{ $clip->review_required ? 'Chưa chắc chắn' : 'Đã xác nhận' }}</small></div>
                         <button type="button" class="nle-add" data-add aria-label="Thêm vào timeline">＋</button>
                     </article>
                 @endforeach
@@ -121,11 +121,6 @@ document.querySelectorAll('[data-filter]').forEach(btn=>btn.addEventListener('cl
     document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('is-active',b===btn));
     document.querySelectorAll('.nle-clip').forEach(card=>card.hidden=!!btn.dataset.filter&&card.dataset.label!==btn.dataset.filter);
 }));
-// Lazy thumbnails: only load a clip's first frame when its card is visible.
-const thumbObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{
-    if(!entry.isIntersecting)return;const v=entry.target;v.preload='metadata';v.src=v.dataset.thumb;thumbObserver.unobserve(v);
-}),{rootMargin:'200px'});
-document.querySelectorAll('[data-thumb]').forEach(v=>thumbObserver.observe(v));
 
 // Preview
 function showClip(clip,mode){

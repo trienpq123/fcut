@@ -27,6 +27,7 @@ Route::middleware('auth')->group(function (): void {
     Route::post('/vods/{video}/retry', [DashboardController::class, 'retryVideo'])->name('vods.retry');
     Route::get('/vods/{video}/progress', [DashboardController::class, 'videoProgress'])->name('vods.progress');
     Route::get('/clips/{clip}/file', [DashboardController::class, 'download'])->name('clips.file');
+    Route::get('/clips/{clip}/thumb', [DashboardController::class, 'thumbnail'])->name('clips.thumb');
     Route::get('/clips/{clip}/edit', [DashboardController::class, 'edit'])->name('clips.edit');
     Route::put('/clips/{clip}/edit', [DashboardController::class, 'update'])->name('clips.update');
     Route::post('/clips/{clip}/export', [DashboardController::class, 'export'])->name('clips.export');
