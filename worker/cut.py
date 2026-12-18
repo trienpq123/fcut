@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -27,6 +28,8 @@ CLIP_MAX_SECONDS = 30.0
 # Clip-worthiness ranks combined signals (see event_tier).  Icon-only kills
 # become review clips; sound-only or knock-only candidates never create a clip.
 TIER_ORDER = {"confirmed": 0, "likely": 1, "review": 2}
+# A HUD icon should stay in roughly the same position between nearby frames.
+ICON_POSITION_TOLERANCE = 0.01
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
 
@@ -146,6 +149,25 @@ def validate_source_video(video: Path, source: str | None, events_json: Path) ->
         )
 
 
+def icon_moves_between_frames(event: dict[str, Any]) -> bool:
+    """Reject an icon-only match when all observed positions move with the scene."""
+    frames = event.get("signals", {}).get("kill_icon", {}).get("frames", [])
+    positions = [
+        (frame["x_ratio"], frame["y_ratio"])
+        for frame in frames
+        if frame.get("observed")
+        and isinstance(frame.get("x_ratio"), (int, float))
+        and isinstance(frame.get("y_ratio"), (int, float))
+    ]
+    if len(positions) < 2:
+        return False
+    return all(
+        math.dist(first, second) > ICON_POSITION_TOLERANCE
+        for index, first in enumerate(positions)
+        for second in positions[index + 1:]
+    )
+
+
 def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) -> str | None:
     """Gộp nhiều tín hiệu thành mức tin cậy để chọn clip.
 
@@ -153,9 +175,8 @@ def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) ->
       không phụ thuộc ngôn ngữ: tiếng headshot + số damage đỏ >= 100.
     - likely: kill feed OCR đọc được trên >= 2/3 frame (D7) hoặc kèm số damage đỏ.
     - review: kill feed OCR chỉ đọc được 1 frame, hoặc chỉ thấy icon hạ gục
-      (chủ dự án chốt 2026-12-18: icon không phụ thuộc ngôn ngữ nên vẫn cắt,
-      nhưng gắn nhãn cần review vì chưa đủ 2/3 tín hiệu).
-    - None: Knock, hoặc chỉ có tiếng/không có kill feed lẫn icon -> không cắt.
+      nhưng vị trí không dịch chuyển rõ theo cảnh.
+    - None: Knock, chỉ có tiếng, hoặc icon đơn lẻ dịch chuyển không ổn định.
     """
     name = str(event.get("event", ""))
     if status == "confirmed" and name != "Knock":
@@ -163,7 +184,11 @@ def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) ->
     if name == "Knock":
         return None
     if "ocr" not in evidence:
-        return "review" if "kill_icon" in evidence else None
+        if "kill_icon" not in evidence:
+            return None
+        if len(evidence) == 1 and icon_moves_between_frames(event):
+            return None
+        return "review"
     frames = event.get("signals", {}).get("ocr", {}).get("frames", [])
     ocr_frames = sum(1 for frame in frames if name in frame.get("labels", []))
     if ocr_frames >= 2 or "damage_red_candidate" in event.get("hints", []):
@@ -372,7 +397,7 @@ def build_manifest(
         "selection_rule": (
             "Cắt event confirmed 2/3, có kill feed OCR, hoặc chỉ có icon hạ gục (tier review); "
             "tier confirmed > likely (OCR >= 2/3 frame hoặc kèm số đỏ) > review (OCR 1 frame hoặc chỉ icon). "
-            "Candidate chỉ có tiếng hoặc Knock không tạo clip."
+            "Candidate chỉ có tiếng, Knock hoặc chỉ có icon dịch chuyển giữa các frame không tạo clip."
         ),
         "skipped_events": skipped,
         "clips": clips,

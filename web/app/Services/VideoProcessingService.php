@@ -151,7 +151,7 @@ final class VideoProcessingService
         $skipped = is_array($manifest['skipped_events'] ?? null) ? $manifest['skipped_events'] : [];
 
         return sprintf(
-            '%d ứng viên nhưng không ứng viên nào đủ tín hiệu để cắt (%d chỉ là Knock, %d chỉ có một tín hiệu không phải biểu tượng hạ gục).',
+            '%d ứng viên nhưng không ứng viên nào đủ tín hiệu để cắt (%d chỉ là Knock, %d tín hiệu đơn lẻ hoặc biểu tượng dịch chuyển không ổn định).',
             $candidates,
             (int) ($skipped['knock'] ?? 0),
             (int) ($skipped['single_signal'] ?? 0),
