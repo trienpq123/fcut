@@ -87,7 +87,22 @@ final class ClipExportService
         }
         $color = $settings['color'] ?? 'giat-giat';
         $video .= $color === 'cinematic' ? ',eq=contrast=1.08:saturation=0.86' : ',eq=contrast=1.08:saturation=1.15';
-        $video .= ',scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black';
+        $layout = $settings['layout'] ?? 'original';
+        if (! in_array($layout, ['original', 'blur_16x9', 'large_16x9'], true)) {
+            throw new RuntimeException('Bố cục export không hợp lệ.');
+        }
+        if ($layout === 'original') {
+            $video .= ',scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black';
+        } else {
+            // Only the explicit 16:9 choices remove padding; never infer dark
+            // pixels as padding, because they may belong to the gameplay.
+            $video .= ',crop=iw:floor(iw*9/16/2)*2:0:(ih-oh)/2,split=2[bg][fg];';
+            $video .= '[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=20[background];';
+            $video .= $layout === 'large_16x9'
+                ? '[fg]scale=1350:-2,crop=1080:ih:(iw-ow)/2:0[foreground];'
+                : '[fg]scale=1080:-2[foreground];';
+            $video .= '[background][foreground]overlay=(W-w)/2:(H-h)/2';
+        }
         $captionRelative = null;
         $caption = trim((string) ($settings['caption'] ?? ''));
         if ($caption !== '') {

@@ -36,6 +36,10 @@ Hiện repository không có ba asset nhạc hợp lệ được cấp quyền, 
 
 ## Export nền (WBS 2.3)
 
+Editor cho chọn giữ nguyên clip, hoặc bỏ viền 16:9 để tạo nền mờ. Chỉ chọn bỏ viền khi clip là nguồn ngang 16:9 đã được bước cắt đệm vào giữa khung dọc; không tự nhận diện viền đen. Bản giữ toàn khung giữ HUD nhưng gameplay vẫn nhỏ; bản gameplay lớn hơn cắt hai mép khoảng 10% mỗi bên và có thể mất HUD/kill feed. Preview hiện clip gốc; lưu lựa chọn rồi export và xem bản xuất. Clip cũ không bị sửa, có thể export lại.
+
+Kiểm tra thủ công: với clip cắt từ video ngang 16:9, export lại cả ba bố cục, đối chiếu HUD/damage ở pha gục và vị trí caption, kiểm tra thời lượng và audio. Với clip dọc thật hoặc nguồn tỷ lệ khác, chọn giữ nguyên và xác nhận không bị cắt. Kiểm tra lưu/tải lại lựa chọn, export lại clip đã hoàn thành và lỗi input; chưa chạy các case này trong thay đổi bố cục.
+
 Trong editor, bấm `Export clip` để tạo job Redis nền. Worker đọc JSON editor hiện tại, kiểm tra clip nguồn thuộc `clips/`, dùng FFmpeg render file mới H.264 1080×1920 trong `clips/exports/`, rồi cập nhật `queued` → `processing` → `completed` hoặc `error`; clip nguồn không bị ghi đè. Trim áp dụng cả video và audio nếu có, slow-mo dùng 0,8× bảo thủ, caption Unicode dùng textfile + DejaVu Sans, màu áp dụng filter; hiện không ghép nhạc vì chưa có asset hợp lệ. Chỉ file export `completed` mới có link tải và route vẫn kiểm tra owner/path.
 
 Route tải export là `clips.export.file` (`GET /clips/{clip}/export/file`). Nếu editor báo `Route [clips.export.file] not defined`, container đang chạy image cũ (hoặc cache route cũ), không phải URL để đoán lại: build/recreate web từ commit hiện tại, để entrypoint chạy `optimize:clear`, package discovery và migration trước khi mở web/queue. Ví dụ môi trường thử riêng: `docker compose build web && docker compose run --rm -p 8007:8000 web`; không dừng container/volume đang phục vụ người dùng, và không chạy `route:cache` thủ công từ source cũ.

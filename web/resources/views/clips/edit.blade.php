@@ -22,6 +22,14 @@
         <form method="post" action="{{ route('clips.update', $clip) }}" class="editor-form">
             @csrf @method('PUT')
             <label>Caption tiếng Việt <textarea name="caption" rows="3" maxlength="72" data-caption placeholder="Nhập caption nếu cần">{{ old('caption', $settings['caption'] ?? '') }}</textarea></label>
+            <label>Bố cục khi export
+                <select name="layout">
+                    <option value="original" @selected(old('layout', $settings['layout'] ?? 'original') === 'original')>Giữ nguyên clip</option>
+                    <option value="blur_16x9" @selected(old('layout', $settings['layout'] ?? 'original') === 'blur_16x9')>Bỏ viền 16:9, nền mờ – giữ toàn khung</option>
+                    <option value="large_16x9" @selected(old('layout', $settings['layout'] ?? 'original') === 'large_16x9')>Bỏ viền 16:9, gameplay lớn hơn – cắt hai mép</option>
+                </select>
+            </label>
+            <p class="field-help">Hai lựa chọn bỏ viền chỉ dùng cho clip ngang 16:9 đã được đệm đen ở giữa bởi bước cắt; không dùng với video dọc thật hoặc nguồn tỷ lệ khác. Bản lớn cắt hai mép nên có thể mất HUD/kill feed. Preview vẫn hiện clip gốc; xem bản export để kiểm tra.</p>
             <div class="form-grid">
                 <label>Màu hiển thị
                     <select name="color" data-color-select>
@@ -51,6 +59,7 @@
         <div><span class="section-kicker">EXPORT / 01</span><h2 id="export-title">Render bản đã chỉnh</h2><p>Worker dùng JSON hiện tại, tạo file H.264 1080×1920 mới và giữ clip nguồn.</p></div>
         @if ($clip->export_status === 'completed')
             <a class="button button-secondary" href="{{ route('clips.export.file', $clip) }}">Tải file export ↗</a>
+            <form method="post" action="{{ route('clips.export', $clip) }}">@csrf<button class="button button-primary" type="submit">Export lại với tùy chọn đã lưu</button></form>
         @elseif (in_array($clip->export_status, ['queued', 'processing'], true))
             <span class="status status-processing">{{ $clip->export_status === 'queued' ? 'Đang chờ export' : 'Đang render' }}</span>
         @elseif ($clip->export_status === 'error')
