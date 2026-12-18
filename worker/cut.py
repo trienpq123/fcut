@@ -24,8 +24,8 @@ MERGE_GAP_SECONDS = 3.0
 # Phase1-Bo-Sung-Rule: a single clip should be 5-30s; report, do not force.
 CLIP_MIN_SECONDS = 5.0
 CLIP_MAX_SECONDS = 30.0
-# Clip-worthiness ranks combined signals (see event_tier).  Knock-icon-only
-# candidates have no kill-feed evidence and never create a clip on their own.
+# Clip-worthiness ranks combined signals (see event_tier).  Single-signal
+# candidates (only an icon, only a sound, a knock line) never create a clip.
 TIER_ORDER = {"confirmed": 0, "likely": 1, "review": 2}
 OUTPUT_WIDTH = 1080
 OUTPUT_HEIGHT = 1920
@@ -153,7 +153,7 @@ def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) ->
       không phụ thuộc ngôn ngữ: tiếng headshot + số damage đỏ >= 100.
     - likely: kill feed OCR đọc được trên >= 2/3 frame (D7) hoặc kèm số damage đỏ.
     - review: kill feed OCR chỉ đọc được 1 frame.
-    - None: không có kill feed OCR (vd. chỉ icon Knock) -> không cắt.
+    - None: chỉ có một tín hiệu (vd. chỉ icon hạ gục, chỉ tiếng) hoặc Knock -> không cắt.
     """
     name = str(event.get("event", ""))
     if status == "confirmed" and name != "Knock":
@@ -368,7 +368,7 @@ def build_manifest(
         "selection_rule": (
             "Chỉ cắt event có kill feed OCR (hoặc confirmed 2/3); "
             "tier confirmed > likely (OCR >= 2/3 frame hoặc kèm số đỏ) > review (OCR 1 frame). "
-            "Candidate chỉ có icon Knock không tạo clip."
+            "Candidate chỉ có một tín hiệu (chỉ icon hạ gục, chỉ tiếng) hoặc Knock không tạo clip."
         ),
         "skipped_events": skipped,
         "clips": clips,
@@ -392,8 +392,8 @@ def process(args: argparse.Namespace) -> dict[str, Any]:
     scored = [score_event(item) for item in raw_events]
     events = [event for event in scored if event.tier is not None]
     skipped = {
-        "knock_only": sum(1 for e in scored if e.tier is None and e.event == "Knock"),
-        "no_kill_feed_ocr": sum(1 for e in scored if e.tier is None and e.event != "Knock"),
+        "knock": sum(1 for e in scored if e.tier is None and e.event == "Knock"),
+        "single_signal": sum(1 for e in scored if e.tier is None and e.event != "Knock"),
     }
     crop = content_crop_filter(observability)
     duration = read_duration(args.video)

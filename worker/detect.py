@@ -63,8 +63,22 @@ CONTENT_SAMPLE_FRAMES = 12
 CONTENT_BRIGHTNESS = 20
 CONTENT_FILL_RATIO = 0.6
 CONTENT_MIN_RATIO = 0.3
-# A real knock icon appears briefly; an icon-like HUD element (for example
-# the orange score box) fires at the same spot all match long.
+# Kill icon (white crawling figure on a yellow badge, centre-top, shown with
+# the coin reward) matched against a mask made from the owner's screenshot.
+# Language independent.  Thresholds calibrated on a small sample of
+# video_3 (720p) frames only: a strong white-figure match (>= 0.65) needs a
+# trace of yellow badge (>= 2%), a weaker one (>= 0.57) needs 5%; more than
+# 25% yellow is a yellow wall/effect, not the badge.
+KILL_ICON_TEMPLATE = Path(__file__).with_name("templates") / "kill_icon_mask.png"
+KILL_ICON_MATCH = 0.57
+KILL_ICON_STRONG_MATCH = 0.65
+KILL_ICON_YELLOW_MIN = (0.02, 0.05)  # (strong match, weak match)
+KILL_ICON_YELLOW_MAX = 0.25
+KILL_ICON_WIDTHS = (0.03, 0.08)  # icon width as a ratio of gameplay width
+KILL_ICON_SCALES = 8
+_KILL_ICON_CACHE: dict[int, list[Any]] = {}
+# A real icon appears briefly; anything matching at one spot all match long
+# is a static HUD element and is dropped.
 STATIC_ICON_MIN_HITS = 20
 STATIC_ICON_HITS_PER_MINUTE = 2.0
 AUDIO_SAMPLE_RATE = 16_000
@@ -289,65 +303,66 @@ def red_damage_signal(frame: Any, cv2: Any, pytesseract: Any) -> dict[str, Any]:
     }
 
 
-def knock_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
-    """Tìm cụm biểu tượng gục tương đối ở vùng giữa-phía trên.
+def kill_icon_templates(cv2: Any, width: int) -> list[Any]:
+    """Mẫu hình người trắng của icon hạ gục, scale theo chiều rộng gameplay."""
+    if width not in _KILL_ICON_CACHE:
+        base = cv2.imread(str(KILL_ICON_TEMPLATE), cv2.IMREAD_GRAYSCALE)
+        if base is None:
+            raise RuntimeError(f"Không đọc được mẫu icon: {KILL_ICON_TEMPLATE}")
+        base = base.astype("float32") / 255.0
+        low, high = KILL_ICON_WIDTHS
+        templates = []
+        for step in range(KILL_ICON_SCALES):
+            template_width = max(8, round(width * (low + (high - low) * step / (KILL_ICON_SCALES - 1))))
+            template_height = max(5, round(base.shape[0] * template_width / base.shape[1]))
+            templates.append(
+                cv2.resize(base, (template_width, template_height), interpolation=cv2.INTER_AREA)
+            )
+        _KILL_ICON_CACHE[width] = templates
+    return _KILL_ICON_CACHE[width]
 
-    Đây là heuristic hình học/màu để tạo knock candidate, không phải bộ nhận
-    dạng icon đã gán nhãn. Cần thấy cụm vàng có vùng trắng lân cận và nằm ở
-    phần giữa-phía trên của ROI; màu đỏ riêng lẻ không được dùng làm icon.
+
+def kill_icon_signal(frame: Any, cv2: Any) -> dict[str, Any]:
+    """Nhận icon hạ gục (người trắng trên huy hiệu vàng) ở giữa-phía trên.
+
+    So khớp hình người trắng với mẫu ở nhiều tỉ lệ, rồi yêu cầu viền vàng
+    quanh vị trí khớp với lượng vừa phải (loại mây trắng, tường vàng).
     """
     height, width = frame.shape[:2]
-    top, bottom = int(height * 0.05), int(height * 0.30)
-    left, right = int(width * 0.25), int(width * 0.75)
-    roi = frame[top:bottom, left:right]
+    left = int(width * 0.25)
+    roi = frame[0 : int(height * 0.45), left : int(width * 0.75)]
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    yellow = (
-        (hsv[:, :, 0] >= 15)
-        & (hsv[:, :, 0] <= 40)
-        & (hsv[:, :, 1] >= 100)
-        & (hsv[:, :, 2] >= 120)
-    ).astype("uint8")
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(yellow, 8)
-    candidates: list[dict[str, Any]] = []
-    roi_area = max(1, roi.shape[0] * roi.shape[1])
-    roi_width = max(1, roi.shape[1])
-    roi_height = max(1, roi.shape[0])
-    for index in range(1, count):
-        x, y, box_width, box_height, area = stats[index]
-        area_ratio = area / roi_area
-        width_ratio = box_width / roi_width
-        height_ratio = box_height / roi_height
-        if not (
-            0.002 <= area_ratio <= 0.03
-            and 0.025 <= width_ratio <= 0.10
-            and 0.08 <= height_ratio <= 0.35
-            and 0.30 <= x / roi_width <= 0.70
-            and 0.10 <= y / roi_height <= 0.70
-        ):
+    white = ((hsv[:, :, 1] < 70) & (hsv[:, :, 2] > 190)).astype("float32")
+    best_score, best = 0.0, None
+    for template in kill_icon_templates(cv2, width):
+        template_height, template_width = template.shape[:2]
+        if template_height >= roi.shape[0] or template_width >= roi.shape[1]:
             continue
-        pad_x = max(1, int(box_width * 1.4))
-        pad_y = max(1, int(box_height * 1.4))
-        near = hsv[
-            max(0, y - pad_y) : min(hsv.shape[0], y + box_height + pad_y),
-            max(0, x - pad_x) : min(hsv.shape[1], x + box_width + pad_x),
-        ]
-        white_pixels = int(((near[:, :, 1] <= 90) & (near[:, :, 2] >= 170)).sum())
-        white_ratio = white_pixels / max(1, near.shape[0] * near.shape[1])
-        candidates.append(
-            {
-                "x_ratio": round((left + x) / width, 4),
-                "y_ratio": round((top + y) / height, 4),
-                "yellow_area": int(area),
-                "yellow_area_ratio": round(area_ratio, 5),
-                "white_nearby_ratio": round(white_ratio, 5),
-            }
+        _, score, _, (x, y) = cv2.minMaxLoc(
+            cv2.matchTemplate(white, template, cv2.TM_CCOEFF_NORMED)
         )
-    best = max(candidates, key=lambda item: item["white_nearby_ratio"], default=None)
-    observed = best is not None and best["white_nearby_ratio"] >= 0.08
+        if score > best_score:
+            best_score, best = float(score), (x, y, template_width, template_height)
+    if best is None:
+        return {"observed": False, "score": 0.0}
+    x, y, template_width, template_height = best
+    pad_x, pad_y = int(template_width * 0.4), int(template_height * 0.6)
+    box = hsv[
+        max(0, y - pad_y) : y + template_height + pad_y,
+        max(0, x - pad_x) : x + template_width + pad_x,
+    ]
+    yellow = (
+        (box[:, :, 0] >= 15) & (box[:, :, 0] <= 40) & (box[:, :, 1] >= 100) & (box[:, :, 2] >= 120)
+    )
+    yellow_ratio = float(yellow.mean()) if yellow.size else 0.0
+    yellow_min = KILL_ICON_YELLOW_MIN[0 if best_score >= KILL_ICON_STRONG_MATCH else 1]
     return {
-        "observed": observed,
-        "candidate": best,
-        "method": "heuristic cụm vàng + vùng trắng tương đối; chưa phải classifier icon",
+        "observed": best_score >= KILL_ICON_MATCH
+        and yellow_min <= yellow_ratio <= KILL_ICON_YELLOW_MAX,
+        "score": round(best_score, 3),
+        "yellow_ratio": round(yellow_ratio, 3),
+        "x_ratio": round((left + x + template_width / 2) / width, 4),
+        "y_ratio": round((y + template_height / 2) / height, 4),
     }
 
 
@@ -591,7 +606,7 @@ def confirm_candidate(
     frames = read_neighbour_frames(video_path, candidate["frame"], neighbour_step, content_box)
     ocr_frames: list[dict[str, Any]] = []
     damage_signals: list[dict[str, Any]] = []
-    knock_icons: list[dict[str, Any]] = []
+    kill_icons: list[dict[str, Any]] = []
     for index, frame in frames:
         if index == candidate["frame"] and "scan_ocr" in candidate:
             labels, text = candidate["scan_ocr"]
@@ -602,7 +617,7 @@ def confirm_candidate(
         if damage is None:
             damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract)
         damage_signals.append({"frame": index, **damage})
-        knock_icons.append({"frame": index, **knock_icon_signal(frame, cv2)})
+        kill_icons.append({"frame": index, **kill_icon_signal(frame, cv2)})
 
     ocr_observed = any(candidate["event"] in item["labels"] for item in ocr_frames)
     damage_observed = any(item["observed"] for item in damage_signals)
@@ -613,7 +628,7 @@ def confirm_candidate(
     damage_values = sorted(
         {value for item in damage_signals for value in item["damage_values"]}
     )
-    knock_observed = any(item["observed"] for item in knock_icons)
+    icon_observed = any(item["observed"] for item in kill_icons)
     damage_candidate = any(
         item["candidate_observed"] or item["visual_hint"] for item in damage_signals
     )
@@ -632,31 +647,35 @@ def confirm_candidate(
             "frames": damage_signals,
             "method": "OCR chữ số trên mask đỏ; màu đỏ đơn thuần không tính",
         },
-        "knock_icon": {
-            "observed": knock_observed,
-            "frames": knock_icons,
-            "method": "heuristic cụm vàng + vùng trắng; cần đối chiếu frame, không xác nhận headshot/kill",
+        "kill_icon": {
+            "observed": icon_observed,
+            "frames": kill_icons,
+            "method": (
+                "so khớp mẫu hình người trắng + viền vàng của icon hạ gục; không phụ thuộc "
+                "ngôn ngữ, cùng nhóm tín hiệu kill feed với OCR (không tính 2 lần)"
+            ),
         },
         "audio": audio,
     }
-    evidence = [
-        name
-        for name, signal in signals.items()
-        if name != "knock_icon" and signal.get("observed")
-    ]
+    evidence = [name for name, signal in signals.items() if signal.get("observed")]
     if candidate["event"] == "Knock":
-        # Icon + OCR number can locate a downed phase, but cannot establish
-        # headshot or kill and must not be promoted by the old 2/3 rule.
-        evidence = ["knock_icon"] if knock_observed else []
+        # A knocked-down text line cannot establish headshot or kill.
         status = "uncertain"
     else:
-        status = "confirmed" if len(evidence) >= 2 else "uncertain"
+        # Rule D1: 2 of 3 signals.  Kill-feed text and the kill icon are two
+        # readings of the same kill-feed signal, so they count once.
+        groups = (ocr_observed or icon_observed) + damage_observed + bool(audio.get("observed"))
+        status = "confirmed" if groups >= 2 else "uncertain"
     return {
         "event": candidate["event"],
         "classification": (
             "knock_candidate"
             if candidate["event"] == "Knock"
-            else "audio_candidate" if candidate.get("source") == "audio" else "kill_feed_candidate"
+            else "audio_candidate"
+            if candidate.get("source") == "audio"
+            else "kill_icon_candidate"
+            if candidate.get("source") == "icon"
+            else "kill_feed_candidate"
         ),
         "status": status,
         "observed_at_seconds": round(candidate["timestamp"], 3),
@@ -730,14 +749,13 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
             if not ok:
                 raise RuntimeError(f"Không giải mã được frame mẫu {frame_index}")
             frame = crop_content(frame, job["content_box"])
-            # Cheap geometry/color screening first; Tesseract and OCR damage
+            # Cheap template/colour screening first; Tesseract and OCR damage
             # are reserved for frames that can plausibly contain an event.
-            # These hints never become evidence by themselves.
-            knock_hint = knock_icon_signal(frame, cv2)
+            icon_hint = kill_icon_signal(frame, cv2)
             red_hint = red_damage_visual_hint(frame, cv2)
             if red_hint["observed"]:
                 red_hint_times.append(frame_index / fps)
-            if not (knock_hint["observed"] or red_hint["observed"]):
+            if not (icon_hint["observed"] or red_hint["observed"]):
                 frame_index += 1
                 continue
             labels, text = timed_ocr(metrics, ocr_frame, frame, pytesseract, layout)
@@ -751,23 +769,20 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
                         "scan_ocr": (labels, text),
                     }
                 )
-            # Keep a separate knock candidate when icon and an independent
-            # red-number/shape hint overlap. Both remain uncertain and never
-            # count as kill/2-of-3.
-            damage = timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract) if knock_hint["observed"] else None
-            if damage is not None and (damage["candidate_observed"] or damage["visual_hint"]):
+            # The kill icon is a language-independent kill-feed reading; it
+            # becomes a "Kill" candidate that still needs damage >= 100 or a
+            # headshot sound to be confirmed (rule D1).
+            if icon_hint["observed"]:
                 candidates.append(
                     {
-                        "event": "Knock",
+                        "event": "Kill",
+                        "source": "icon",
                         "timestamp": frame_index / fps,
                         "frame": frame_index,
                         "text": text,
                         "scan_ocr": (labels, text),
-                        "scan_damage": damage,
-                        "icon_pos": (
-                            round(knock_hint["candidate"]["x_ratio"], 2),
-                            round(knock_hint["candidate"]["y_ratio"], 2),
-                        ),
+                        "scan_damage": timed_ocr(metrics, red_damage_signal, frame, cv2, pytesseract),
+                        "icon_pos": (round(icon_hint["x_ratio"], 2), round(icon_hint["y_ratio"], 2)),
                     }
                 )
             frame_index += 1
@@ -937,15 +952,15 @@ def detect_events(
             continue
         selected.append(candidate)
 
-    # Drop knock candidates that keep firing at one spot: that is a static HUD
-    # element, not a transient knock icon.  Kill-feed candidates are untouched.
-    icon_hits = Counter(c["icon_pos"] for c in selected if c["event"] == "Knock" and "icon_pos" in c)
+    # Drop icon candidates that keep firing at one spot: that is a static HUD
+    # element, not a transient kill icon.  Text/audio candidates are untouched.
+    icon_hits = Counter(c["icon_pos"] for c in selected if "icon_pos" in c)
     icon_limit = max(STATIC_ICON_MIN_HITS, STATIC_ICON_HITS_PER_MINUTE * last_frame / fps / 60)
     static_icons = {pos for pos, hits in icon_hits.items() if hits > icon_limit}
     suppressed = sum(icon_hits[pos] for pos in static_icons)
     selected = [
         c for c in selected
-        if not (c["event"] == "Knock" and c.get("icon_pos") in static_icons)
+        if c.get("icon_pos") not in static_icons
     ]
     neighbour_step = max(1, round(OCR_NEIGHBOUR_SECONDS * fps))
 
@@ -997,7 +1012,7 @@ def detect_events(
             dict(zip(("x", "y", "width", "height"), content_box)) if content_box else None
         ),
         "ocr_neighbour_frame_step": neighbour_step,
-        "suppressed_static_knock": {
+        "suppressed_static_icon": {
             "count": suppressed,
             "positions": sorted([list(pos) for pos in static_icons]),
         },
