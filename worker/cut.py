@@ -19,9 +19,11 @@ from typing import Any
 EVENT_SCORES = {"Triple": 30.0, "Headshot": 15.0}
 PRE_SECONDS = 3.0
 POST_SECONDS = 2.0
-# Kills of one multi-kill/clutch sequence are usually several seconds apart;
-# keep them in one clip instead of many 5-second fragments.
-MERGE_GAP_SECONDS = 5.0
+# Phase1-Bo-Sung-Rule: moments less than 3s apart become one clip.
+MERGE_GAP_SECONDS = 3.0
+# Phase1-Bo-Sung-Rule: a single clip should be 5-30s; report, do not force.
+CLIP_MIN_SECONDS = 5.0
+CLIP_MAX_SECONDS = 30.0
 # Clip-worthiness ranks combined signals (see event_tier).  Knock-icon-only
 # candidates have no kill-feed evidence and never create a clip on their own.
 TIER_ORDER = {"confirmed": 0, "likely": 1, "review": 2}
@@ -147,7 +149,8 @@ def validate_source_video(video: Path, source: str | None, events_json: Path) ->
 def event_tier(event: dict[str, Any], status: str, evidence: tuple[str, ...]) -> str | None:
     """Gộp nhiều tín hiệu thành mức tin cậy để chọn clip.
 
-    - confirmed: detector đã thấy >= 2/3 tín hiệu (rule D1).
+    - confirmed: detector đã thấy >= 2/3 tín hiệu (rule D1), gồm cả cặp
+      không phụ thuộc ngôn ngữ: tiếng headshot + số damage đỏ >= 100.
     - likely: kill feed OCR đọc được trên >= 2/3 frame (D7) hoặc kèm số damage đỏ.
     - review: kill feed OCR chỉ đọc được 1 frame.
     - None: không có kill feed OCR (vd. chỉ icon Knock) -> không cắt.
@@ -330,6 +333,13 @@ def build_manifest(
                     event.score is None for event in group.events
                 ),
                 "tier": group_tier(group),
+                "duration_warning": (
+                    f"dưới {CLIP_MIN_SECONDS:g}s"
+                    if group.end - group.start < CLIP_MIN_SECONDS
+                    else f"trên {CLIP_MAX_SECONDS:g}s"
+                    if group.end - group.start > CLIP_MAX_SECONDS
+                    else None
+                ),
                 "events": [
                     {
                         "event": event.event,
@@ -365,7 +375,7 @@ def build_manifest(
         "limitations": [
             "Không tự suy ra 1v4, thắng round, headshot hay crop an toàn từ candidate uncertain.",
             "Scale + pad giữ toàn vùng gameplay nhưng có thể có viền đen; chưa có tracking scope/kill feed.",
-            "Chưa nhận diện chữ kill feed tiếng Việt; VOD client tiếng Việt có thể không có clip nào.",
+            "Kill feed OCR chỉ khớp từ khóa trong worker/killfeed_terms.json; ngôn ngữ chưa có từ khóa chỉ dựa vào cặp tiếng headshot + damage đỏ.",
         ],
     }
 

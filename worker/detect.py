@@ -10,23 +10,49 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 
-EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Headshot", re.compile(r"\bHEAD\s*SHOT\b")),
-    ("Head Reaper", re.compile(r"\bHEAD\s*REAPER\b")),
+def strip_accents(text: str) -> str:
+    """Bỏ dấu để từ khóa nhiều ngôn ngữ khớp với output OCR tiếng Anh."""
+    text = text.replace("Đ", "D").replace("đ", "d")
+    return "".join(
+        char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)
+    )
+
+
+def load_killfeed_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    """Đọc từ khóa kill feed nhiều ngôn ngữ từ JSON (FCUT_KILLFEED_TERMS ghi đè)."""
+    path = Path(
+        os.environ.get("FCUT_KILLFEED_TERMS")
+        or Path(__file__).with_name("killfeed_terms.json")
+    )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Không đọc được file từ khóa kill feed {path}: {exc}") from exc
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    for label, phrases in data.items():
+        if label.startswith("_") or not isinstance(phrases, list):
+            continue
+        for phrase in phrases:
+            words = strip_accents(str(phrase)).upper().split()
+            if words:
+                body = r"\s*".join(re.escape(word) for word in words)
+                patterns.append((label, re.compile(rf"\b{body}\b")))
+    return tuple(patterns)
+
+
+EVENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = load_killfeed_patterns() + (
     # Some landscape HUDs expose the downed phase as kill-feed text rather
     # than the centered icon.  Keep this as a knock candidate only; it must
     # never promote a kill/headshot or receive a score by itself.
     # OCR may insert a few glyphs in the weapon/marker text (for example
     # ``knockgittown``); keep this permissive but require both anchors.
     ("Knock", re.compile(r"\bKNOCK\w{0,8}DOWN\b")),
-    ("Double", re.compile(r"\bDOUBLE\b")),
-    ("Triple", re.compile(r"\bTRIPLE\b")),
-    ("Quadra", re.compile(r"\bQUADRA\b")),
 )
 OCR_DEDUPLICATION_SECONDS = 1.5
 # Rule D7: OCR at t-0.1s, t and t+0.1s (not just adjacent 60fps frames, which
@@ -42,6 +68,23 @@ CONTENT_MIN_RATIO = 0.3
 STATIC_ICON_MIN_HITS = 20
 STATIC_ICON_HITS_PER_MINUTE = 2.0
 AUDIO_SAMPLE_RATE = 16_000
+# Audio rules from Audio-Nhan-Dien-Headshot.xlsx (language independent):
+# energy per 0.1s; spike when > 2x the previous 0.5s; headshot = short
+# (< 0.25s) and dominated by 2500-4000 Hz; knock = low 300-800 Hz, 0.4-0.6s;
+# ignore < 300 Hz voice; last spike of a 0.5s chain; < -40 dBFS = no audio;
+# headshot needs red damage within 0.3s.
+AUDIO_WINDOW_SECONDS = 0.1
+AUDIO_HOP_SECONDS = 0.05
+AUDIO_BASELINE_SECONDS = 0.5
+AUDIO_SPIKE_RATIO = 2.0
+AUDIO_HEADSHOT_MAX_SECONDS = 0.25
+AUDIO_CHAIN_SECONDS = 0.5
+AUDIO_SILENT_DBFS = -40.0
+AUDIO_MATCH_SECONDS = 0.3
+AUDIO_BANDS = {"low": (300, 800), "mid": (1000, 2000), "high": (2500, 4000)}
+# An audio headshot candidate is only checked when the frame scan saw a red
+# damage-like hint shortly around it (sampling is 0.2s apart).
+AUDIO_RED_HINT_WINDOW = (-0.2, 0.6)
 LAYOUTS = ("auto", "top-right", "center-top", "lower-center")
 # Long VODs are scanned as independent chunks so decoding and Tesseract can
 # use several CPU cores.  Two minutes keeps per-chunk seek overhead small
@@ -87,13 +130,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def normalise_ocr_text(text: str) -> str:
-    """Chuẩn hóa khoảng trắng để kết quả OCR ổn định khi dò từ khóa."""
-    return " ".join(text.upper().split())
+    """Chuẩn hóa hoa thường, dấu và khoảng trắng để dò từ khóa ổn định."""
+    return " ".join(strip_accents(text).upper().split())
 
 
 def find_events(text: str) -> list[str]:
     """Trả các nhãn sự kiện có mặt nguyên văn trong một kết quả OCR."""
-    return [label for label, pattern in EVENT_PATTERNS if pattern.search(text)]
+    # Several phrases (languages) may map to one label; keep each label once.
+    return list(dict.fromkeys(label for label, pattern in EVENT_PATTERNS if pattern.search(text)))
 
 
 def crop_regions(frame: Any, layout: str = "auto") -> tuple[Any, ...]:
@@ -411,40 +455,102 @@ def read_audio(video_path: Path) -> tuple[Any | None, str | None]:
     return samples, None
 
 
-def audio_transient(
-    samples: Any | None,
-    timestamp: float,
-) -> dict[str, Any]:
-    """Đo đỉnh năng lượng để tham khảo, không coi đó là tiếng headshot."""
-    if samples is None:
-        return {"available": False, "observed": False}
+def audio_spikes(samples: Any | None) -> tuple[list[dict[str, Any]], str | None]:
+    """Tìm và phân loại spike âm thanh theo rule trong tài liệu audio.
 
+    Không phụ thuộc ngôn ngữ game.  Ngưỡng lấy từ tài liệu Phase 1, chưa được
+    đo trên VOD thật; đây là tín hiệu phụ, chỉ tính khi khớp damage đỏ.
+    """
+    if samples is None:
+        return [], None
     import numpy as np
 
-    center = int(timestamp * AUDIO_SAMPLE_RATE)
-    short_radius = int(0.12 * AUDIO_SAMPLE_RATE)
-    local_radius = int(1.0 * AUDIO_SAMPLE_RATE)
-    start = max(0, center - short_radius)
-    end = min(samples.size, center + short_radius)
-    local_start = max(0, center - local_radius)
-    local_end = min(samples.size, center + local_radius)
-    short = samples[start:end].astype(np.float32)
-    local = samples[local_start:local_end].astype(np.float32)
-    if short.size == 0 or local.size == 0:
-        return {"available": True, "observed": False, "reason": "Ngoài phạm vi audio"}
+    signal = samples.astype(np.float32) / 32768.0
+    dbfs = 20 * np.log10(float(np.sqrt(np.mean(signal * signal))) + 1e-12)
+    if dbfs < AUDIO_SILENT_DBFS:
+        return [], f"Audio quá nhỏ ({dbfs:.1f} dBFS < {AUDIO_SILENT_DBFS:.0f}); chỉ dùng hình ảnh"
+    window = int(AUDIO_WINDOW_SECONDS * AUDIO_SAMPLE_RATE)
+    hop = int(AUDIO_HOP_SECONDS * AUDIO_SAMPLE_RATE)
+    count = (signal.size - window) // hop + 1
+    if count <= 1:
+        return [], None
+    freqs = np.fft.rfftfreq(window, 1 / AUDIO_SAMPLE_RATE)
+    masks = {"total": freqs >= 300}
+    masks.update({name: (freqs >= lo) & (freqs <= hi) for name, (lo, hi) in AUDIO_BANDS.items()})
+    energy = {name: np.empty(count, dtype=np.float32) for name in masks}
+    hann = np.hanning(window).astype(np.float32)
+    offsets = np.arange(window)
+    for block in range(0, count, 4096):
+        rows = np.arange(block, min(count, block + 4096))
+        frames = signal[rows[:, None] * hop + offsets] * hann
+        spectrum = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+        for name, mask in masks.items():
+            energy[name][rows] = spectrum[:, mask].sum(axis=1)
+    total = energy["total"]
+    lookback = int(AUDIO_BASELINE_SECONDS / AUDIO_HOP_SECONDS)
+    cumulative = np.concatenate(([0.0], np.cumsum(total, dtype=np.float64)))
+    floor = float(np.median(total))
+    spikes: list[dict[str, Any]] = []
+    index = lookback
+    while index < count:
+        baseline = (cumulative[index] - cumulative[index - lookback]) / lookback
+        if not (baseline > 0 and total[index] > AUDIO_SPIKE_RATIO * baseline and total[index] > floor):
+            index += 1
+            continue
+        end = index
+        while end < count and total[end] > AUDIO_SPIKE_RATIO * baseline:
+            end += 1
+        peak = index + int(np.argmax(total[index:end]))
+        duration = (end - index) * AUDIO_HOP_SECONDS + (AUDIO_WINDOW_SECONDS - AUDIO_HOP_SECONDS)
+        shares = {name: float(energy[name][peak] / max(total[peak], 1e-12)) for name in AUDIO_BANDS}
+        dominant = max(shares, key=shares.__getitem__)
+        if dominant == "high" and duration <= AUDIO_HEADSHOT_MAX_SECONDS + AUDIO_HOP_SECONDS:
+            kind = "headshot"
+        elif dominant == "low" and 0.35 <= duration <= 0.7:
+            kind = "knock"
+        else:
+            kind = "other"
+        spikes.append(
+            {
+                "time": round((peak * hop + window / 2) / AUDIO_SAMPLE_RATE, 3),
+                "class": kind,
+                "duration_seconds": round(duration, 3),
+                "ratio": round(float(total[peak] / baseline), 2),
+                "band_share": {name: round(value, 3) for name, value in shares.items()},
+            }
+        )
+        index = end
+    # Rapid fire: keep only the last headshot-like spike of each 0.5s chain.
+    kept: list[dict[str, Any]] = []
+    for spike in spikes:
+        if (
+            spike["class"] == "headshot"
+            and kept
+            and kept[-1]["class"] == "headshot"
+            and spike["time"] - kept[-1]["time"] < AUDIO_CHAIN_SECONDS
+        ):
+            kept[-1] = spike
+        else:
+            kept.append(spike)
+    return kept, None
 
-    short_rms = float(np.sqrt(np.mean(short * short)))
-    local_rms = float(np.sqrt(np.mean(local * local)))
-    ratio = short_rms / max(local_rms, 1.0)
+
+def audio_evidence(
+    spikes: list[dict[str, Any]], available: bool, timestamp: float, event: str
+) -> dict[str, Any]:
+    """Tín hiệu audio cho 2/3: có spike headshot trong ±0.3s quanh mốc."""
+    if not available:
+        return {"available": False, "observed": False}
+    nearby = [s for s in spikes if abs(s["time"] - timestamp) <= AUDIO_MATCH_SECONDS]
+    headshot = [s for s in nearby if s["class"] == "headshot"]
     return {
         "available": True,
-        "observed": False,
-        "short_rms": round(short_rms, 1),
-        "local_rms": round(local_rms, 1),
-        "peak_ratio": round(ratio, 3),
+        "observed": bool(headshot) and event != "Knock",
+        "spikes": nearby,
+        "match_seconds": AUDIO_MATCH_SECONDS,
         "method": (
-            "transient năng lượng proxy; không tính vào 2/3 vì chưa có "
-            "classifier tiếng headshot"
+            "spike năng lượng > 2x so với 0.5s trước, ngắn <= 0.25s, trội dải "
+            "2500-4000 Hz (rule tài liệu audio); ngưỡng chưa đo trên VOD thật"
         ),
     }
 
@@ -547,7 +653,11 @@ def confirm_candidate(
         status = "confirmed" if len(evidence) >= 2 else "uncertain"
     return {
         "event": candidate["event"],
-        "classification": "knock_candidate" if candidate["event"] == "Knock" else "kill_feed_candidate",
+        "classification": (
+            "knock_candidate"
+            if candidate["event"] == "Knock"
+            else "audio_candidate" if candidate.get("source") == "audio" else "kill_feed_candidate"
+        ),
         "status": status,
         "observed_at_seconds": round(candidate["timestamp"], 3),
         "frame": candidate["frame"],
@@ -600,6 +710,7 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
     frame_step, fps, layout = job["frame_step"], job["fps"], job["layout"]
     metrics = new_metrics()
     candidates: list[dict[str, Any]] = []
+    red_hint_times: list[float] = []
     frames_read = 0
     frame_index = start
     capture = cv2.VideoCapture(job["video"])
@@ -624,6 +735,8 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
             # These hints never become evidence by themselves.
             knock_hint = knock_icon_signal(frame, cv2)
             red_hint = red_damage_visual_hint(frame, cv2)
+            if red_hint["observed"]:
+                red_hint_times.append(frame_index / fps)
             if not (knock_hint["observed"] or red_hint["observed"]):
                 frame_index += 1
                 continue
@@ -664,6 +777,7 @@ def scan_chunk(job: dict[str, Any]) -> dict[str, Any]:
         "candidates": candidates,
         "frames_read": frames_read,
         "end_frame": frame_index,
+        "red_hint_times": red_hint_times,
         "metrics": metrics,
     }
 
@@ -726,6 +840,10 @@ def detect_events(
     emit("audio")
     audio_started = time.monotonic()
     audio_samples, audio_error = read_audio(video_path)
+    spikes, silent_note = audio_spikes(audio_samples)
+    audio_available = audio_samples is not None and silent_note is None
+    audio_error = audio_error or silent_note
+    audio_samples = None  # PCM no longer needed; free memory before scanning
     metrics["audio_seconds"] = round(time.monotonic() - audio_started, 1)
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
@@ -764,12 +882,14 @@ def detect_events(
     ]
 
     candidates: list[dict[str, Any]] = []
+    red_hint_times: list[float] = []
     frames_read = 0
     last_frame = 0
     scan_started = time.monotonic()
     emit("scan", scanned_seconds=0, total_seconds=total_seconds, scan_seconds=0)
     for result in run_jobs(scan_chunk, scan_jobs, workers):
         candidates.extend(result["candidates"])
+        red_hint_times.extend(result["red_hint_times"])
         frames_read += result["frames_read"]
         last_frame = max(last_frame, result["end_frame"])
         add_metrics(result["metrics"])
@@ -777,6 +897,31 @@ def detect_events(
     if frames_read == 0:
         raise RuntimeError("Không đọc được frame nào từ video")
     metrics["scan_seconds"] = round(time.monotonic() - scan_started, 1)
+
+    # Language-independent candidates: a headshot-like audio spike close to a
+    # red damage-like hint.  Confirmation still needs OCR'd damage >= 100 (or
+    # kill feed text) for the 2/3 rule.
+    import bisect
+
+    red_hint_times.sort()
+    audio_candidates = 0
+    for spike in spikes:
+        if spike["class"] != "headshot":
+            continue
+        lo = bisect.bisect_left(red_hint_times, spike["time"] + AUDIO_RED_HINT_WINDOW[0])
+        if lo >= len(red_hint_times) or red_hint_times[lo] > spike["time"] + AUDIO_RED_HINT_WINDOW[1]:
+            continue
+        candidates.append(
+            {
+                "event": "Headshot",
+                "timestamp": spike["time"],
+                "frame": round(spike["time"] * fps),
+                "text": "",
+                "source": "audio",
+            }
+        )
+        audio_candidates += 1
+    candidates.sort(key=lambda item: item["timestamp"])
 
     # Deduplicate before the expensive confirmation, same rule as before.
     selected: list[dict[str, Any]] = []
@@ -808,7 +953,7 @@ def detect_events(
         {
             **common,
             "candidate": candidate,
-            "audio": audio_transient(audio_samples, candidate["timestamp"]),
+            "audio": audio_evidence(spikes, audio_available, candidate["timestamp"], candidate["event"]),
             "neighbour_step": neighbour_step,
         }
         for candidate in selected
@@ -825,7 +970,14 @@ def detect_events(
             last_progress = time.monotonic()
 
     return events, {
-        "audio_available": audio_samples is not None,
+        "audio_available": audio_available,
+        "audio_spikes": {
+            "headshot": sum(1 for spike in spikes if spike["class"] == "headshot"),
+            "knock": sum(1 for spike in spikes if spike["class"] == "knock"),
+            "other": sum(1 for spike in spikes if spike["class"] == "other"),
+            "headshot_candidates_near_red_hint": audio_candidates,
+        },
+        "killfeed_labels": sorted({label for label, _ in EVENT_PATTERNS}),
         "audio_note": audio_error,
         "frame_width": frame_width,
         "frame_height": frame_height,
@@ -837,7 +989,7 @@ def detect_events(
             else "portrait"
         ),
         "layout": layout,
-        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu cùng thời gian",
+        "confirmation_rule": "confirmed khi ít nhất 2/3 tín hiệu (kill feed OCR, damage đỏ >= 100, tiếng headshot) cùng thời gian",
         "uncertain_events_kept": True,
         "workers": workers,
         # Signal ratios (ROI, icon x/y) are relative to this gameplay box.

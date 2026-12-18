@@ -1,0 +1,8 @@
+{
+  "_huong_dan": "Từ khóa kill feed theo nhãn event. Thêm cụm từ của ngôn ngữ khác vào đúng nhãn; viết có hoặc không dấu đều được (so khớp đã bỏ dấu, không phân biệt hoa thường, khoảng trắng giữa các từ là tùy chọn). Chỉ thêm cụm từ đã thấy thật trong game. Tesseract hiện chỉ có gói tiếng Anh nên chữ không phải Latin chưa đọc được.",
+  "Headshot": ["HEAD SHOT"],
+  "Head Reaper": ["HEAD REAPER"],
+  "Double": ["DOUBLE"],
+  "Triple": ["TRIPLE"],
+  "Quadra": ["QUADRA"]
+}
