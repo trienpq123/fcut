@@ -4,21 +4,17 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Jobs\ProcessVideo;
 use App\Jobs\ExportClip;
 use App\Jobs\RenderHighlight;
 use App\Http\Requests\ClipEditorRequest;
 use App\Http\Requests\CreateHighlightRequest;
 use App\Http\Requests\ExportClipRequest;
-use App\Http\Requests\UploadVodRequest;
 use App\Models\Clip;
 use App\Models\Video;
 use App\Models\Highlight;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\View\View;
@@ -29,29 +25,20 @@ final class DashboardController extends Controller
 {
     public function index(Request $request): View
     {
-        $videos = $request->user()->videos()->with(['clips' => fn ($query) => $query->orderBy('start_seconds')])->latest()->get();
-        $highlights = $request->user()->highlights()->latest()->get();
-        $projects = $request->user()->projects()->latest()->get();
+        $user = $request->user();
+        // Homepage only shows results; uploading and cutting happen inside a project.
+        $projects = $user->projects()->withCount(['videos', 'clips'])->latest('updated_at')->get();
+        $covers = Clip::query()->where('clips.user_id', $user->id)
+            ->join('videos', 'videos.id', '=', 'clips.video_id')->whereNotNull('videos.project_id')
+            ->orderBy('clips.id')->get(['clips.id', 'videos.project_id'])
+            ->unique('project_id')->keyBy('project_id');
+        $videos = $user->videos()->where('status', 'completed')->has('clips')
+            ->with(['project:id,name', 'clips' => fn ($query) => $query->orderBy('start_seconds')])->latest()->get();
+        $busyVideos = $user->videos()->whereIn('status', ['queued', 'processing'])->count();
+        $highlights = $user->highlights()->latest()->get();
+        $exports = $user->clips()->whereNotNull('export_status')->with('video:id,original_name')->latest('updated_at')->get();
 
-        return view('dashboard', compact('videos', 'highlights', 'projects'));
-    }
-
-    public function upload(UploadVodRequest $request): RedirectResponse
-    {
-        $data = $request->validated();
-
-        $file = $data['vod'];
-        $directory = 'uploads/'.$request->user()->id;
-        $storedPath = $file->store($directory, 'local');
-        $video = $request->user()->videos()->create([
-            'original_name' => $file->getClientOriginalName(),
-            'stored_path' => $storedPath,
-            'status' => 'queued',
-        ]);
-
-        ProcessVideo::dispatch($video);
-
-        return redirect()->route('dashboard')->with('status', 'Đã nhận video. Worker đang xử lý nền.');
+        return view('dashboard', compact('projects', 'covers', 'videos', 'busyVideos', 'highlights', 'exports'));
     }
 
     public function download(Request $request, Clip $clip): BinaryFileResponse
@@ -98,34 +85,6 @@ final class DashboardController extends Controller
         }
 
         return response()->file($thumbnail, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, max-age=86400']);
-    }
-
-    public function retryVideo(Request $request, Video $video): RedirectResponse
-    {
-        abort_unless((int) $video->user_id === (int) $request->user()->id, 403);
-        if (! Storage::disk('local')->exists($video->stored_path)) {
-            return redirect()->route('dashboard')->withErrors(['video' => 'Không tìm thấy video nguồn để thử lại.']);
-        }
-
-        // Chuyển trạng thái có điều kiện để hai lần bấm không tạo hai job.
-        $claimed = Video::query()->whereKey($video->id)
-            ->where('user_id', $request->user()->id)->where('status', 'error')
-            ->update(['status' => 'queued', 'error_message' => null, 'event_count' => null]);
-        if ($claimed !== 1) {
-            return redirect()->route('dashboard')->with('status', 'Video không còn ở trạng thái lỗi; không tạo thêm job.');
-        }
-
-        try {
-            Bus::dispatch(new ProcessVideo($video->fresh()));
-        } catch (\Throwable $exception) {
-            Video::query()->whereKey($video->id)->where('status', 'queued')
-                ->update(['status' => 'error', 'error_message' => 'Không thể xếp hàng thử lại. Hãy kiểm tra Redis và thử lại.']);
-            report($exception);
-
-            return redirect()->route('dashboard')->withErrors(['video' => 'Không thể xếp hàng thử lại. Hãy kiểm tra Redis.']);
-        }
-
-        return redirect()->route('dashboard')->with('status', 'Đã xếp hàng thử lại video.');
     }
 
     public function videoProgress(Request $request, Video $video): JsonResponse
@@ -203,7 +162,7 @@ final class DashboardController extends Controller
         ]);
         RenderHighlight::dispatch($highlight)->onQueue('highlights');
 
-        return redirect()->route('dashboard')->with('status', 'Đã xếp hàng ghép highlight; hãy tải lại để xem trạng thái.');
+        return redirect()->to(route('dashboard').'#da-export')->with('status', 'Đã xếp hàng ghép highlight; tải lại trang để xem trạng thái ở mục Video đã export.');
     }
 
     public function downloadExport(Request $request, Clip $clip): BinaryFileResponse
