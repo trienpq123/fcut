@@ -31,7 +31,7 @@
     <details class="nle-rename"><summary>Đổi tên</summary><form method="post" action="{{ route('projects.update', $project) }}">@csrf @method('PUT')<input name="name" maxlength="120" required value="{{ old('name', $project->name) }}" aria-label="Tên project"><button class="site-button site-button-outline site-button-small" type="submit">Lưu</button></form></details>
     <span class="nle-save" data-save-status>Timeline lưu trên server</span>
     <button class="theme-button" type="button" data-theme-toggle aria-label="Đổi giao diện sáng tối">◐</button>
-    <button class="site-button site-button-primary site-button-small" type="button" data-export title="Ghép các pha trên track Video chính theo thứ tự (2–20 pha)">⇪ Xuất video</button>
+    <button class="site-button site-button-primary site-button-small" type="button" data-export title="Ghép các pha trên track Video chính theo thứ tự">⇪ Xuất video</button>
 </header>
 @if (session('status'))<div class="alert alert-success nle-alert" role="status">{{ session('status') }}</div>@endif
 @if ($errors->any())<div class="alert alert-error nle-alert" role="alert">{{ $errors->first() }}</div>@endif
@@ -155,7 +155,7 @@ const VIDEOS=new Map(@json($videoData).map(v=>[v.id,v]));
 const HOT=@json($hotLabels);
 const TIMELINE_URL=@json(route('projects.timeline', $project));
 const CSRF=document.querySelector('meta[name="csrf-token"]').content;
-const PX_PER_SECOND=18, FRAME=1/30, VIDEO_PLACEHOLDER_SECONDS=10;
+const PX_PER_SECOND=18, FRAME=1/30, VIDEO_PLACEHOLDER_SECONDS=10, MAX_EXPORT={{ \App\Services\HighlightService::MAX_CLIPS }};
 const player=document.querySelector('[data-player]'), track=document.querySelector('[data-track]');
 let timeline=@json($timeline), version={{ (int) $project->timeline_version }};
 let selectedItem=null, playIndex=-1, current=null;
@@ -266,7 +266,7 @@ function render(){
     });
     renderRuler();
     const clips=timeline.filter(i=>i.type==='clip').length, sources=timeline.length-clips;
-    document.querySelector('[data-timeline-summary]').textContent=timeline.length?`${clips} pha${sources?` · ${sources} video gốc chưa cắt`:''} · ${fmt(offsetOf(timeline.length))} · xuất cần 2–20 pha`:'Timeline trống';
+    document.querySelector('[data-timeline-summary]').textContent=timeline.length?`${clips} pha${sources?` · ${sources} video gốc chưa cắt`:''} · ${fmt(offsetOf(timeline.length))} · xuất tối đa ${MAX_EXPORT} pha`:'Timeline trống';
     document.querySelector('[data-remove]').disabled=selectedItem===null;
 }
 function renderRuler(){
@@ -290,8 +290,15 @@ document.addEventListener('keydown',e=>{if((e.key==='Delete'||e.key==='Backspace
 // Export = existing highlight merge of the clip items, in timeline order.
 document.querySelector('[data-export]').addEventListener('click',()=>{
     const ids=[...new Set(timeline.filter(i=>i.type==='clip').map(i=>i.id))];
-    if(ids.length<2||ids.length>20){alert('Xuất video cần 2–20 pha khác nhau trên track Video chính (video gốc chưa cắt không được ghép).');return}
-    if(timeline.some(i=>i.type==='video')&&!confirm('Timeline có video gốc chưa cắt; bản xuất chỉ ghép các pha. Tiếp tục?'))return;
+    if(ids.length<2){alert(`Cần ít nhất 2 pha trên track Video chính để xuất (hiện có ${ids.length}). Video gốc chưa cắt không được ghép.`);return}
+    if(ids.length>MAX_EXPORT){alert(`Timeline có ${ids.length} pha; mỗi lần xuất tối đa ${MAX_EXPORT} pha. Hãy bớt pha rồi xuất lại.`);return}
+    const notes=[];
+    if(timeline.some(i=>i.type==='video'))notes.push('Timeline có video gốc chưa cắt; bản xuất chỉ ghép các pha.');
+    if(ids.length!==timeline.filter(i=>i.type==='clip').length)notes.push('Pha lặp lại trên timeline chỉ được ghép một lần.');
+    const seconds=ids.reduce((sum,id)=>sum+Math.max(0.1,CLIPS.get(id).end-CLIPS.get(id).start),0);
+    // Phase1-Bo-Sung-Rule: a TikTok highlight should be under 60s; ask before going over.
+    if(seconds>60)notes.push(`Bản xuất dài khoảng ${fmt(seconds).slice(0,5)} (${ids.length} pha); highlight TikTok nên dưới 60 giây. Ghép dài sẽ mất nhiều phút.`);
+    if(notes.length&&!confirm(notes.join('\n')+'\n\nVẫn xuất video?'))return;
     const form=document.querySelector('[data-export-form]');form.querySelectorAll('input[name^="clip_ids"],input[name^="order"]').forEach(i=>i.remove());
     ids.forEach((id,i)=>{for(const [name,value] of [['clip_ids[]',id],[`order[${id}]`,i+1]]){const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.append(input)}});
     form.submit();

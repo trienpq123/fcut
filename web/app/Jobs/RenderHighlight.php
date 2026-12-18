@@ -17,7 +17,8 @@ final class RenderHighlight implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
-    public int $timeout = 900;
+    // Long timelines are normalised clip by clip; the queue worker allows 6h.
+    public int $timeout = 21600;
 
     public function __construct(private readonly Highlight $highlight)
     {
