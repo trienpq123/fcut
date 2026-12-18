@@ -30,6 +30,12 @@ Sau upload, Video chuyển `queued` → `processing` → `completed`, hoặc `no
 - `VideoProcessingService` đảm nhiệm nghiệp vụ nhiều bước detect → ghi JSON events → cut → đọc manifest → lưu Clip. Job chỉ giữ cấu hình queue, inject service vào `handle()` và đưa exception cho `failed()` cập nhật trạng thái `error`; không dùng repository/interface chỉ để thêm layer.
 - JSON detector/manifest hỏng hoặc clip bị thiếu/ra ngoài thư mục `clips` sẽ làm job lỗi rõ ràng, không âm thầm bỏ qua rồi gắn `no_events`.
 
+## Thử cắt lại video lỗi
+
+Trên dashboard, chủ video có trạng thái **Lỗi** có thể bấm **Thử cắt lại** để xếp hàng lại bằng file đã upload. Không xóa video gốc hoặc clip cũ; nếu lần cũ đã tạo clip trước khi lỗi thì các clip đó được giữ và lần mới có thể tạo clip trùng. Mỗi lần chạy dùng thư mục sự kiện và clip riêng. Nút không áp dụng cho video đang chờ, đang xử lý hoặc đã hoàn thành; lỗi kết nối queue được báo lại thay vì báo thành công.
+
+Case thủ công: với video lỗi của chính mình, bấm thử lại và theo dõi `Đang chờ` → `Đang xử lý` → kết quả; bấm hai lần liên tiếp để kiểm tra không tạo hai job; thử video của người khác, video không lỗi, video thiếu file nguồn và Redis không sẵn sàng. Với video từng có clip trước lỗi, xác nhận clip cũ còn nguyên và xem các clip mới. Chưa chạy các case này trong task.
+
 ## Project editor – quản lý project (PE 1.1)
 
 Từ dashboard chọn **Quản lý project** để tạo, xem danh sách, mở lại và đổi tên project. Mỗi project thuộc tài khoản đã tạo; project của tài khoản khác không truy cập được. Task này chưa có thư viện video hoặc timeline, dữ liệu VOD/clip cũ được giữ riêng và chưa tự chuyển vào project.

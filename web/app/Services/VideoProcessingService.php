@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Models\Video;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -27,7 +28,7 @@ final class VideoProcessingService
             throw new RuntimeException('Không tìm thấy file VOD đã lưu.');
         }
 
-        $runtimeDirectory = 'runtime/videos/'.$video->id;
+        $runtimeDirectory = 'runtime/videos/'.$video->id.'/'.bin2hex(random_bytes(6));
         if (! $disk->makeDirectory($runtimeDirectory) && ! $disk->directoryExists($runtimeDirectory)) {
             throw new RuntimeException('Không tạo được thư mục runtime cho video.');
         }
@@ -62,10 +63,12 @@ final class VideoProcessingService
             throw new RuntimeException('Cutter trả manifest không có danh sách clips hợp lệ.');
         }
 
-        foreach ($manifest['clips'] as $clip) {
-            $this->saveClip($video, $clip);
-        }
-        $video->update(['status' => $video->clips()->exists() ? 'completed' : 'no_events']);
+        DB::transaction(function () use ($manifest, $video): void {
+            foreach ($manifest['clips'] as $clip) {
+                $this->saveClip($video, $clip);
+            }
+            $video->update(['status' => count($manifest['clips']) > 0 ? 'completed' : 'no_events']);
+        });
     }
 
     /** @param list<string> $command */

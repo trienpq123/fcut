@@ -17,6 +17,8 @@ use App\Models\Highlight;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -56,6 +58,34 @@ final class DashboardController extends Controller
         abort_unless($path !== false && $clipRoot !== false && str_starts_with($path, $clipRoot.DIRECTORY_SEPARATOR), 404);
 
         return response()->file($path, ['Content-Type' => 'video/mp4']);
+    }
+
+    public function retryVideo(Request $request, Video $video): RedirectResponse
+    {
+        abort_unless((int) $video->user_id === (int) $request->user()->id, 403);
+        if (! Storage::disk('local')->exists($video->stored_path)) {
+            return redirect()->route('dashboard')->withErrors(['video' => 'Không tìm thấy video nguồn để thử lại.']);
+        }
+
+        // Chuyển trạng thái có điều kiện để hai lần bấm không tạo hai job.
+        $claimed = Video::query()->whereKey($video->id)
+            ->where('user_id', $request->user()->id)->where('status', 'error')
+            ->update(['status' => 'queued', 'error_message' => null, 'event_count' => null]);
+        if ($claimed !== 1) {
+            return redirect()->route('dashboard')->with('status', 'Video không còn ở trạng thái lỗi; không tạo thêm job.');
+        }
+
+        try {
+            Bus::dispatch(new ProcessVideo($video->fresh()));
+        } catch (\Throwable $exception) {
+            Video::query()->whereKey($video->id)->where('status', 'queued')
+                ->update(['status' => 'error', 'error_message' => 'Không thể xếp hàng thử lại. Hãy kiểm tra Redis và thử lại.']);
+            report($exception);
+
+            return redirect()->route('dashboard')->withErrors(['video' => 'Không thể xếp hàng thử lại. Hãy kiểm tra Redis.']);
+        }
+
+        return redirect()->route('dashboard')->with('status', 'Đã xếp hàng thử lại video.');
     }
 
     public function edit(Request $request, Clip $clip): View
